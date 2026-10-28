@@ -14,5 +14,5 @@ workers_dev = true
 
 [vars]
 PESATROUTER_API_KEY = "REDACTED_PESATROUTER_API_KEY"
-PESATROUTER_MODEL = "pesat-pro"
+PESATROUTER_MODEL = "pesat-lite"
 PESATROUTER_URL = "https://api.pesatrouter.com/v1/chat/completions"
