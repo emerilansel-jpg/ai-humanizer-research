@@ -12,6 +12,10 @@ routes = [
 
 workers_dev = true
 
+[[kv_namespaces]]
+binding = "DATA"
+id = "35f14bc373494f73b1f045e161ecd8ca"
+
 [vars]
 PESATROUTER_API_KEY = "REDACTED_PESATROUTER_API_KEY"
 PESATROUTER_MODEL = "pesat-lite"
