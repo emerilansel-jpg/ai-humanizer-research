@@ -1314,3 +1314,36 @@ Implied aiConfidence from each (÷ Stage-19 constants 0.910/1.050/0.980/0.920): 
 - **Verification**: `node --check` pada test files/humanizer/server/build_worker/worker OK. `node engine/test.unit.js` PASS 5/5. `node engine/test.js` PASS unit, skip live by default.
 - **Policy recommendation (evidence-based)**: Live ZeroGPT untuk dokumen pendek/panjang di probe ini harus **informational-only/suspected-overtrigger**, bukan pass/fail gate utama. Gate utama tetap estimator lokal + deterministic checks; live ZeroGPT hanya badge sekunder dengan label jelas saat suspected.
 - **Not done / manual decision**: P1-P4 lama (template anchor 100w, stabilitas 500w+, superhumanizer balance path audit, re-scope Test 5/7 <300w by policy) tetap butuh keputusan desain/produk. Tidak ada perubahan formula rewrite inti atau default model.
+
+### Sesi 2026-05-16 (regresi febeade: prompt/model/detector restored)
+
+**Masalah yang dilaporkan user:**
+- AI rate naik / output kebaca AI; formula terasa beda dari sesi sebelumnya.
+- ZeroGPT menampilkan "N/A" / tidak ada angka; user minta tampilan jujur seperti Turnitin (tanpa standar ganda).
+
+**Audit (vs `febeade^`):**
+- `febeade7 Harden ZeroGPT gating and hide live detector scores` mengganti balanced prompt pre-febeade menjadi "Superhumanizer Balanced Mode / max 23 words / AI marker cleanse" (lebih longgar, cocok dengan gejala AI rate naik).
+- Model fallback di `febeade` jadi `pesat-flash, pesat-pro, pesat-lite`.
+- ZeroGPT display disembunyikan: `zeroGptScore` tidak di-set, UI label generik "Checked/Pass/Needs revision", worker return tidak kirim `liveScanResult/zeroGptScanResult`.
+
+**Perbaikan diterapkan (engine + worker):**
+- Restored balanced prompt ke formula pre-febeade (`humanizer.js:749`, `worker.js:766`): burstiness/perplexity tinggi, kalimat pendek/panjang variatif 5-18 kata, no em-dash, no -ing rider, no connective opener, concrete verbs, preserve format/headings/lists, jangan ubah makna/fakta/angka. Universal/academic prompts tidak diubah dari pre-febeade.
+- Model fallback rewrite: `pesat-pro, pesat-flash, pesat-lite` (`humanizer.js:647`, `worker.js:561`). `PESATROUTER_MODEL` env tetap override pertama.
+- ZeroGPT: saat live scan sukses, set `evaluation.zeroGptScore` dan `detectors.zerogpt.score = "<n>% AI"` + feedback asli ZeroGPT (`humanizer.js:1440`, `worker.js:1215`). UI render label ZeroGPT tanpa menggandakan Pass/Needs revision generik.
+- Turnitin tetap proxy `turnitindetector.ai` (bukan Turnitin resmi). Label UI tetap "not official Turnitin"; skor lokal tidak di-overwrite oleh proxy.
+- Banned/slop patterns ditambah: `unlock`, `unleash`, `empower`, `game-changer` (mechanical patterns + AI_TELL_REGEXES) di engine + worker. Smoke: `postSanitize/mechanicalClean` mengubah "unlock new possibilities and empower teams" -> "open up new possibilities and help teams".
+
+**Verifikasi:**
+- `node --check engine/humanizer.js` PASS; `node --check worker.js` PASS.
+- `node benchmark/_parity_check.js` PASS (detectNonEnglish, validateFormat, splitBlocksForRewrite, restoreHeadings, LANGUAGE guards).
+- Smoke require `engine/humanizer.js` PASS. Grep `N/A` detector score: tidak ada.
+
+**Belum diverifikasi / risiko:**
+- [ ] **QA P0 live**: jalankan 1 sampel balanced lewat app/worker, pastikan angka ZeroGPT muncul, Turnitin proxy tidak overwrite skor lokal, output tidak mengandung banned slop/AI tells, format/paragraf aman.
+- [ ] **Turnitin bukan resmi**: `turnitindetector.ai` proxy; jangan diperlakukan sebagai skor Turnitin asli.
+- [ ] **ZeroGPT live** bisa gagal/rate-limit/conflict signal; saat gagal, tampilannya bisa fallback — perlu dicek di runtime.
+- [ ] P1-P4 lama masih open: template anchor 100w, stabilitas 500w+, superhumanizer balance path audit, re-scope Test 5/7 <300w by policy.
+
+**Deploy:**
+- Commit/push/deploy dilakukan dari sesi ini (lihat commit di bawah / status deploy dicatat setelah command).
+
