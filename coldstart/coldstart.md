@@ -1345,5 +1345,11 @@ Implied aiConfidence from each (÷ Stage-19 constants 0.910/1.050/0.980/0.920): 
 - [ ] P1-P4 lama masih open: template anchor 100w, stabilitas 500w+, superhumanizer balance path audit, re-scope Test 5/7 <300w by policy.
 
 **Deploy:**
-- Commit/push/deploy dilakukan dari sesi ini (lihat commit di bawah / status deploy dicatat setelah command).
+- Commit: `da9a8dd` — `fix(humanizer): restore balanced prompt, model order, and detector display`
+- Push: `origin/main` (`8aa4d25..da9a8dd`) OK
+- Wrangler deploy: `ai-humanizer` uploaded + deployed OK (wrangler 4.170.0, 2026-05-16)
+  - https://ai-humanizer.emerilansel.workers.dev
+  - jdpwriter.com/humanizer*, www.jdpwriter.com/humanizer*
+  - jdpwriter.com/api/humanizer*, www.jdpwriter.com/api/humanizer*
+  - Version ID: `086e4953-556c-4e33-ba4d-c9c6b0e4d01a`
 
