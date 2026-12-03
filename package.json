@@ -6,7 +6,9 @@
   "scripts": {
     "start": "node engine/server.js",
     "test": "node engine/test.js",
-    "deploy": "wrangler deploy"
+    "deploy": "wrangler deploy",
+    "test:unit": "node engine/test.unit.js",
+    "test:live": "node engine/test.live.js"
   },
   "keywords": [
     "ai-humanizer",
