@@ -122,7 +122,7 @@
   <header>
     <div style="display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap;">
       <div>
-        <h1>AI Humanizer & Multi-Detector Studio <span class="badge">Production Studio</span> <span class="badge badge-neural">Anti-Detection</span> <span class="badge badge-live">Live Turnitin API</span></h1>
+        <h1>AI Humanizer & Multi-Detector Studio <span class="badge">Production Studio</span> <span class="badge badge-neural">Anti-Detection</span> <span class="badge badge-live">Live Proxy Scan</span></h1>
         <span style="color: var(--muted); font-size: 0.82rem;">Dual-Panel Architecture | Preserved Original Text | Live Multi-Detector Verification</span>
       </div>
       <div id="accountBar" style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
@@ -211,7 +211,7 @@
       </div>
 
       <div class="detector-badges" id="badgesContainer">
-        <div class="badge-item"><div class="badge-name">Turnitin (T-Checker)</div><div class="badge-status pass" id="det_turnitin">0% AI</div></div>
+        <div class="badge-item"><div class="badge-name">Turnitin (Proxy Est.)</div><div class="badge-status pass" id="det_turnitin">0% AI</div><div style="font-size:0.62rem;color:#9ca3af;margin-top:2px">not official Turnitin</div></div>
         <div class="badge-item"><div class="badge-name">ZeroGPT</div><div class="badge-status pass" id="det_zerogpt">0%</div></div>
         <div class="badge-item"><div class="badge-name">GPTZero</div><div class="badge-status pass" id="det_gptzero">0%</div></div>
         <div class="badge-item"><div class="badge-name">CopyLeaks</div><div class="badge-status pass" id="det_copyleaks">✓ Human</div></div>
@@ -242,13 +242,13 @@
       <div class="controls-bar">
         <select id="mode">
           <option value="balance" selected>⚡ Balance Mode (Optimize Best Score Across All Detectors)</option>
-          <option value="academic_turnitin">Academic Essay & Paper (Target: Turnitin / T-Checker)</option>
-          <option value="universal">Universal Humanizer (Turnitin & ZeroGPT Simultaneous)</option>
+          <option value="academic_turnitin">Academic Essay & Paper (Target: Turnitin Proxy / RoBERTa patterns)</option>
+          <option value="universal">Universal Humanizer (Turnitin Proxy & ZeroGPT Simultaneous)</option>
           <option value="conversational_zerogpt">Conversational & Narrative (Target: ZeroGPT)</option>
         </select>
         <button id="btnAutoLoop" class="btn-loop">🛡️ Auto-Loop Humanize</button>
         <button id="btnScanOriginal" class="btn-clean">🔍 Scan Original</button>
-        <button id="btnLiveTurnitin" class="btn-live">🌐 Live Turnitin Scan</button>
+        <button id="btnLiveTurnitin" class="btn-live">🌐 Live Proxy Scan</button>
       </div>
 
       <div class="legend-bar">
@@ -341,7 +341,7 @@
       // Gauge takes the worst of the local estimator and the AUTHENTIC
       // ZeroGPT verdict (api.zerogpt.com). turnitinScore is deliberately
       // excluded: turnitindetector.ai is a proven fake-metric proxy
-      // (Stage 19: Turnitin = aiConfidence * 0.910), never a real score.
+      // (Stage 19: Turnitin proxy = aiConfidence * 0.910), never a real Turnitin score.
       var aiScore = evalData.overallAiPercent;
       var liveZero = typeof evalData.zeroGptScore === 'number' ? evalData.zeroGptScore : 0;
       aiScore = Math.max(aiScore, liveZero);
@@ -541,7 +541,7 @@
 
       setBadge('det_turnitin', turnitinPercent <= 25, (turnitinPercent <= 25 ? '✓ ' : '⚠ ') + turnitinPercent + '% AI');
 
-      // Update gauge if this was a standalone live Turnitin scan
+      // Update gauge if this was a standalone live proxy scan
       document.getElementById('valAi').textContent = turnitinPercent + '%';
       document.getElementById('valHuman').textContent = (100 - turnitinPercent) + '%';
       document.getElementById('gaugeVal').textContent = turnitinPercent + '%';
@@ -579,7 +579,7 @@
       var btn = document.getElementById('btnLiveTurnitin');
       btn.disabled = true;
       btn.textContent = '⏳ Calling Live API...';
-      document.getElementById('scanStatus').textContent = 'Querying turnitindetector.ai live API...';
+      document.getElementById('scanStatus').textContent = 'Querying turnitindetector.ai proxy (not official Turnitin)...';
 
       try {
         var res = await fetch(API_PREFIX + '/live-scan-turnitin', {
@@ -598,7 +598,7 @@
         alert('Live scan failed: ' + e.message);
       } finally {
         btn.disabled = false;
-        btn.textContent = '🌐 Live Turnitin Scan';
+        btn.textContent = '🌐 Live Proxy Scan';
       }
     }
 

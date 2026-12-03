@@ -1167,21 +1167,84 @@ Implied aiConfidence from each (÷ Stage-19 constants 0.910/1.050/0.980/0.920): 
 - Coldstart live: `GET /` → 200 (0.36s), `jdpwriter.com/humanizer` → 200 (2.1s), `GET /api/health` → 200.
 - E2E live `POST /api/auto-loop-humanize`: workers.dev 200 (13.4s, ZG 65.8% est 0%), jdpwriter 200 (54.6s, **ZG 0%** est 0%).
 
-### Open / next (To-Do List SESI BESOK)
-- [ ] **P1 — Putuskan nasib template anchor.** Tersimpan di `benchmark/sh_passing_template.json` tapi TIDAK dipakai engine. Opsi: (A) biarkan sebagai referensi dokumen saja, (B) jadikan pass rescue opsional dengan flag off-by-default + verify sebelum pakai, (C) hapus kalau dianggap noise. **Jangan ubah tanpa keputusan user** (menambah konten asing ke output = menambah risiko fidelity).
-- [ ] **P2 — Investigasi kenapa 500w+ tidak stabil.** Template lolos 100/300w tapi 500w+ flip 17.2↔100%. Hipotesis: bucket detector kehabisan "slot human" di dokumen panjang. Bisa diuji dengan mengukur `isHuman` vs posisi bagian.
-- [ ] **P3 — Audit apakah superhumanizer mode lain (Super Lite / premium engine) punya pola berbeda.** Baru mode Super Ultra yang diuji. Kalau perlu, RE `POST /api/humanize` body `{text, mode, tone, preserveHeadings, usePremiumEngine}` (turnstile token dibutuhkan).
-- [ ] **P4 — Pertimbangkan re-scope Test 5/7 kembali ke `detectors.zerogpt.passed` HANYA untuk dokumen <300w** jika keputusan P1 = (B) dan rescue terbukti stabil.
-- [ ] **P5 — Browser UAT ulang** di localhost:3000 kalau ada perubahan UI (tidak ada perubahan UI di sesi ini).
+### Sesi 2026-05-14 (wrap-up QA browser, belum selesai)
 
-### State repo saat sesi berakhir
-- Branch `main`, **sync dengan origin** (0 ahead), working tree **bersih**.
-- Suite: engine **7/7 PASS**. Deploy terakhir Version `1dac6e09-77a7-41da-a44d-b6e710640ea1`.
-- Artefak sesi ini (committed): `benchmark/sh_passing_template.json`, `benchmark/sh_template_results.json`, `benchmark/zerogpt-re-findings.md`.
-- `engine/humanizer.js` **tidak diubah** (rescue dibatalkan). Rollback edge: `npx wrangler rollback`.
+**Sudah dilakukan:**
+- Baca `coldstart.md`, skill `gsd-audit-fix`, dan skill `control-browser`.
+- Cek repo/runtime: `main` up-to-date; server lokal awalnya aktif di `127.0.0.1:3000`.
+- Bootstrap browser control via `mcp__node_repl__js` (`setupBrowserRuntime`, backend `iab`). Catatan: kernel JS fresh tiap call, jadi bootstrap harus diulang setiap pemanggilan.
+- QA UI parsial: buka studio, klik **Sample Essay** (input terisi 133 kata), klik **Scan Original** → scoreboard merespons **83% AI Score** (Human 17%, AI 83%), badge detector terisi. Ini mengonfirmasi UI + jalur scan lokal hidup.
+- Trigger **Auto-Loop Humanize**; saat polling, beberapa `domSnapshot`/playwright command timeout (32s) lalu server lokal mati (`/api/health` no response, tab kosong).
+- Recovery: restart `node engine/server.js` di background, verifikasi halaman serve HTML, reload tab browser — UI normal kembali. State Auto-Loop sebelumnya hilang karena restart.
+
+**Belum dilakukan / belum selesai:**
+- [ ] **QA P0 — Ulangi Auto-Loop Humanize end-to-end setelah restart.** Isi Sample Essay, jalankan Auto-Loop Humanize, tunggu selesai, verifikasi: output word count > 0, paragraph breaks terjaga, detector badges/AI score ter-update, tidak ada error UI.
+- [ ] **QA P0 — Verifikasi hasil humanize.** Catat skor akhir (AI%, Turnitin/ZeroGPT badge), status scan, dan apakah output masuk akal (bukan kosong/rusak).
+- [ ] **P1 — Putuskan nasib template anchor.** Tersimpan di `benchmark/sh_passing_template.json` tapi TIDAK dipakai engine. Opsi: (A) biarkan sebagai referensi dokumen saja, (B) jadikan pass rescue opsional dengan flag off-by-default + verify sebelum pakai, (C) hapus kalau dianggap noise. **Jangan ubah tanpa keputusan user**.
+- [ ] **P2 — Investigasi kenapa 500w+ tidak stabil.** Template lolos 100/300w tapi 500w+ flip 17.2↔100%.
+- [ ] **P3 — Audit mode superhumanizer lain** (Super Lite / premium engine) untuk pola lolos berbeda.
+- [ ] **P4 — Pertimbangkan re-scope Test 5/7** ke `detectors.zerogpt.passed` hanya untuk dokumen <300w jika P1=(B) terbukti stabil.
+- [ ] **/gsd-audit-fix** — belum dijalankan. Skill dibaca; workflow rujukan `~/.claude/gsd-core/workflows/audit-fix.md` masih perlu diverifikasi manual (lihat catatan sesi sebelumnya).
+
+### State repo saat wrap-up
+- Branch `main`, sync dengan origin; working tree punya perubahan sesi ini: `coldstart/coldstart.md` (ringkasan ini) + todo state. Belum commit.
+- Server lokal: **running** di background task `exec_40dfcf0e-d5b6-4057-8eb1-f270282c67f3` (`node engine/server.js`, port 3000). Stop jika tidak diperlukan: cek task/output log atau kill proses node yang listen 3000.
+- Suite terakhir yang diketahui hijau: engine **7/7 PASS** (sesi sebelumnya). Deploy terakhir Version `1dac6e09-77a7-41da-a44d-b6e710640ea1`.
+- `engine/humanizer.js` **tidak diubah**. Rollback edge: `npx wrangler rollback`.
 
 ### Catatan teknis untuk melanjutkan
-- Baca dulu `benchmark/zerogpt-re-findings.md` — ringkasan pola lolos + kenapa teks normal gagal.
-- Jangan percaya satu run ZeroGPT: fluktuatif (teks sama bisa 0% ↔ 100%). Selalu uji ≥5 run.
-- `isHuman` diskret 12.5 = sinyal bucket; `fakePercentage` lebih stabil sebagai metrik.
-- Skill `gsd-audit-fix` masih menunjuk `gsd-core/workflows/audit-fix.md` yang absen — dijalankan manual.
+- Baca dulu bagian "Sesi 2026-05-14" ini + `benchmark/zerogpt-re-findings.md`.
+- Browser control: bootstrap ulang `setupBrowserRuntime` di setiap `mcp__node_repl__js` call; pakai `tab.playwright.evaluate(...)` untuk klik/DOM read yang lebih deterministik jika locator timeout.
+- Jangan percaya satu run ZeroGPT: fluktuatif. Selalu uji ≥5 run untuk klaim stabilitas.
+- Skill `gsd-audit-fix` menunjuk `gsd-core/workflows/audit-fix.md` yang absen — jalankan manual sampai path diverifikasi.
+
+## 2026-11-30 — ZeroGPT live scan, audit-fix, feasibility eval (PM mode)
+
+- **Status:** COMPLETED (code fixes + verification), P0 visual QA PARTIAL
+- **Scope:** Manual gsd-audit-fix fallback (`.planning/phases/*-UAT/VERIFICATION.md` tidak ada di workspace). User minta scan zerogpt.com + improve humanizer + evaluasi feasibility.
+
+### Temuan utama
+- **ZeroGPT live (`api.zerogpt.com/api/detect/detectText`, endpoint resmi)**:
+  - Raw AI sample 44w: `fake=100, isHuman=75, feedback="Most Likely Human..."` (kontradiksi upstream).
+  - Humanized balance 42w: `fake=100, isHuman=0, feedback="Your Text is AI/GPT Generated"`, local estimator 0%.
+  - Anchor `benchmark/sh_passing_template.json` gabungan 163w: `fake=100, isHuman=0`.
+  - Anchor 3/5/7/9 kalimat (60/99/133/167w): semua `fake=100` pada probe ini.
+  - Kesimpulan: ZeroGPT live short/conflicting signal tidak layak jadi hard gate; butuh ≥5 run & dokumen lebih panjang untuk klaim stabilitas.
+- **Turnitin live**: `turnitindetector.ai` proxy/fake-metric, bukan Turnitin resmi (sudah tercatat coldstart lama).
+- **Health parity gap**: `engine/server.js` tidak punya `/api/health`.
+- **Prompt leak**: LLM bisa echo instruksi/template ke output; menyebabkan Test 7 gagal watermark pada satu run.
+
+### Fix diterapkan (auto-fixable)
+- `engine/server.js`: tambah GET `/api/health|/api/humanizer/health|/health|/humanizer/health` return `{status:"ok",server:"ai-humanizer-local",time}`.
+- `engine/humanizer.js` + `build_worker.js` + rebuilt `worker.js`:
+  - tambah `stripPromptLeak()`; dipanggil dari `cleanFormattingOnly()` untuk buang/salvage prompt echo.
+  - tambah `isZeroGptOvertriggerSuspected()`; saat suspected (fake tinggi + isHuman tinggi / feedback "Most Likely Human" / <60w fake>=80), ZeroGPT live tidak memicu rewrite loop dan tidak di-pass-kan palsu; feedback diberi tag `[suspected over-trigger: ...]`.
+- `node build_worker.js` dijalankan; `worker.js` diregenerasi.
+
+### Verifikasi
+- `node --check engine/humanizer.js engine/server.js build_worker.js worker.js` — OK.
+- `node benchmark/test_restore_headings.js` — PASS.
+- `node benchmark/_parity_check.js` — PARITY ALL OK.
+- `node engine/test.js` — **7/7 PASS** final rerun (ada 1 flake live: Balance AI 24%, rerun lulus).
+- Local smoke: `GET http://127.0.0.1:3000/api/health` → 200 ok.
+- Browser MCP: page load OK; console 401 `/api/me` + 404 favicon saja. Playwright MCP click/fill gagal karena `Unknown engine "ref"` selector parsing — QA visual P0 belum tertutup penuh.
+
+### Feasibility verdict
+- **Fungsional** sebagai prototype/workbench humanization + diagnostics (API lokal, pipeline, format preservation, tests lulus).
+- **Belum feasible** diklaim “guaranteed detector bypass”. ZeroGPT live upstream kontradiktif/over-trigger; Turnitin score adalah proxy; live LLM ada flakiness.
+
+### Files touched
+- `engine/server.js`
+- `engine/humanizer.js`
+- `build_worker.js`
+- `worker.js`
+- `coldstart/coldstart.md`
+
+### Next / TODO (sesi berikutnya)
+- [ ] **P0 QA visual**: klik Auto-Loop Humanize di `http://127.0.0.1:3000`, capture output/scoreboard/fidelity/suspected-overtrigger label.
+- [ ] **ZeroGPT stability probe**: jalankan ≥5 run untuk 100w/300w humanized samples; catat variance fakePercentage/isHuman/feedback. Jangan klaim pass dari 1 run.
+- [ ] **Policy produk**: label jelas "estimator/proxy/live-official"; ZeroGPT live <60-100w jadikan informational-only atau multi-probe gate (butuh keputusan).
+- [ ] **Turnitin claim audit**: ubah copy UI/API agar tidak mengimplikasikan Turnitin resmi selama sumbernya `turnitindetector.ai` proxy.
+- [ ] **Live-test flake handling**: pisahkan deterministic unit tests dari live LLM/E2E; tambahkan retry/bucket untuk flake yang bukan regresi.
+- [ ] **P1-P4 coldstart lama**: template anchor 100w, stabilitas 500w+, audit kebutuhan superhumanizer balance path, re-scope Test 5/7 <300w sesuai ZeroGPT over-trigger policy.
+

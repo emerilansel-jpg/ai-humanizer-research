@@ -219,6 +219,10 @@ const server = http.createServer(async (req, res) => {
     return json(res, 200, { reports, total: idx.length });
   }
 
+  if (req.method === 'GET' && (req.url === '/api/health' || req.url === '/api/humanizer/health' || req.url === '/health' || req.url === '/humanizer/health')) {
+    return json(res, 200, { status: 'ok', server: 'ai-humanizer-local', time: new Date().toISOString() });
+  }
+
   if (req.method === 'POST' && (req.url === '/api/analyze-heatmap' || req.url === '/api/humanizer/analyze-heatmap')) {
     try {
       const { text } = JSON.parse((await readBody(req)) || '{}');
