@@ -1241,7 +1241,7 @@ Implied aiConfidence from each (÷ Stage-19 constants 0.910/1.050/0.980/0.920): 
 - `coldstart/coldstart.md`
 
 ### Next / TODO (sesi berikutnya)
-- [x] **P0 QA visual (partial, 2026-05-15)**: `node --check` sumber utama OK, `benchmark/test_restore_headings.js` PASS, `benchmark/_parity_check.js` PARITY ALL OK, `node engine/test.js` 7/7 PASS. Smoke UI/API manual browser penuh belum dijalankan di sesi ini.
+- [x] **P0 QA visual (2026-05-15, browser smoke)**: browser control membuka `http://127.0.0.1:3000`, klik Sample Essay + Scan Original sukses. Scoreboard menampilkan `Turnitin (Proxy Est.)` dengan sublabel `not official Turnitin`, `Live Proxy Scan` badge ada, dan detector lain terisi. QA visual penuh Auto-Loop end-to-end masih bisa ditambah bila diperlukan.
 - [ ] **ZeroGPT stability probe**: jalankan ≥5 run untuk 100w/300w humanized samples; catat variance fakePercentage/isHuman/feedback. Jangan klaim pass dari 1 run.
 - [x] **Policy produk (labeling pass, 2026-05-15)**: UI/API sekarang melabeli Turnitin sebagai `Turnitin (Proxy Est.)` / `Live Proxy Scan` / `not official Turnitin`. Keputusan policy lanjutan untuk ZeroGPT live <60-100w (informational-only vs multi-probe gate) masih terbuka.
 - [x] **Turnitin claim audit**: copy UI/API tidak lagi mengimplikasikan Turnitin resmi; sumber proxy `turnitindetector.ai` tetap secondary gate saja.
@@ -1257,5 +1257,18 @@ Implied aiConfidence from each (÷ Stage-19 constants 0.910/1.050/0.980/0.920): 
 - **Verification**: `node --check` OK (humanizer/server/build_worker/worker), `benchmark/test_restore_headings.js` PASS, `benchmark/_parity_check.js` PARITY ALL OK, `engine/test.js` 7/7 PASS.
 - **Model probe**: `pesat-lite` OK ~2.2s; `pesat-pro` OK ~10.6s; `pesat-flash` OK ~5.7s. `pesat-pro`/`flash` dapat `content="" finish=length` hanya bila `max_tokens` terlalu kecil; bukan regresi model.
 - **Labeling**: Turnitin surfaces sekarang eksplisit proxy/estimator, bukan Turnitin resmi. Proxy tetap hanya secondary gate (Stage 19/30 invariant).
-- **Not changed**: tidak ada perubahan formula rewrite inti/prompt inti; tidak ada ubah default model; tidak ada Live E2E browser QA penuh.
+- **Not changed**: tidak ada perubahan formula rewrite inti/prompt inti; tidak ada ubah default model.
+
+### Sesi 2026-05-15 (Glyph Cluster) — gsd-audit-fix pragmatic pass + browser smoke
+
+- **Audit source**: `--source audit-uat` tidak applicable (tidak ada `.planning/*UAT/VERIFICATION*`). Audit pragmatis memakai `coldstart/coldstart.md` + verifikasi kode/smoke.
+- **Classification**:
+  - F01 high ZeroGPT over-trigger short text: **fixed previously** (`isZeroGptOvertriggerSuspected`).
+  - F02 high prompt leak: **fixed previously** (`stripPromptLeak`).
+  - F03 medium Turnitin official claim: **fixed previously** (UI/API proxy labels).
+  - F04 medium git status noise `.playwright-mcp`/`page-screenshot.png`: **auto-fixed** (`.gitignore`).
+  - F05 medium live deterministic vs E2E split: **manual-only**.
+  - F06 low coldstart stale TODO: **auto-fixed**.
+- **Browser smoke QA** (local `127.0.0.1:3000`, BrowserControl tab): Sample Essay + Scan Original sukses. Scoreboard menampilkan `Turnitin (Proxy Est.)` + `not official Turnitin`, badge `Live Proxy Scan`, detector cards terisi (Original 83% AI sample). Playwright role-click sempat timeout; fallback DOM evaluate click berhasil; ini issue tooling selector, bukan regresi UI.
+- **Verification rerun**: `node --check` sumber utama OK.
 
