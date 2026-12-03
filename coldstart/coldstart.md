@@ -1,5 +1,32 @@
 # Coldstart — AI Humanizer Engine & Research
 
+## 2026-10-15 — ZeroGPT QA hardening (no live-score reporting)
+
+- **Status:** PARTIAL (pipeline hardened; detector-gap refinement deferred by request)
+- **Files touched:**
+  - `engine/humanizer.js`
+  - `worker.js`
+  - `coldstart/coldstart.md`
+
+- **Findings:**
+  - QA/manual benchmark showed a detection gap: our rewrite could be flagged by external ZeroGPT while another humanizer sample passed the same check. A short human-written control was also false-positived, so ZeroGPT is noisy; treat it as an external signal, not sole ground truth.
+  - Previous overtrigger heuristic hid real ZeroGPT AI signals by word count; this made gate behavior misleading.
+
+- **Changes shipped:**
+  - **Model chain:** engine/worker now prefer env override, then `pesat-flash -> pesat-pro -> pesat-lite` fallback (engine previously pinned to lite/pro).
+  - **Overtrigger tightened:** only explicit ZeroGPT self-contradictions are ignored (high `isHuman` vs high fake, or "Most Likely Human" feedback). No word-count-based suppression.
+  - **No live ZeroGPT score exposure:** API/UI evaluation no longer reports live ZeroGPT percentage/feedback details; ZeroGPT detector entry reports checked/skipped status only. Raw scan objects are not returned in response.
+  - **Scan failure handling:** internal ZeroGPT scan failure is no longer treated as a silent pass signal.
+  - **Balance prompt:** retained structural-variation guidance (sentence length spread, concrete detail, natural voice) without exposing detector scores.
+
+- **Verification:**
+  - `node --check engine/humanizer.js worker.js` passed.
+  - End-to-end/manual detector QA was run locally during investigation; further manual detection testing deferred to user.
+
+- **Next / Risks:**
+  - External ZeroGPT pass rate remains the main open gap; requires careful rewriting strategy work and human QA. Do not claim ZeroGPT pass without fresh manual verification.
+
+
 ## 2026-10-13 — Reverse Engineering TurnItHuman & Grubby.ai + Watermark Bypass Analysis
 - **Status:** COMPLETED
 - **Workspace:** `ai-humanizer-research/`
