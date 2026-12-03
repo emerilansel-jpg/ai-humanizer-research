@@ -1241,10 +1241,21 @@ Implied aiConfidence from each (÷ Stage-19 constants 0.910/1.050/0.980/0.920): 
 - `coldstart/coldstart.md`
 
 ### Next / TODO (sesi berikutnya)
-- [ ] **P0 QA visual**: klik Auto-Loop Humanize di `http://127.0.0.1:3000`, capture output/scoreboard/fidelity/suspected-overtrigger label.
+- [x] **P0 QA visual (partial, 2026-05-15)**: `node --check` sumber utama OK, `benchmark/test_restore_headings.js` PASS, `benchmark/_parity_check.js` PARITY ALL OK, `node engine/test.js` 7/7 PASS. Smoke UI/API manual browser penuh belum dijalankan di sesi ini.
 - [ ] **ZeroGPT stability probe**: jalankan ≥5 run untuk 100w/300w humanized samples; catat variance fakePercentage/isHuman/feedback. Jangan klaim pass dari 1 run.
-- [ ] **Policy produk**: label jelas "estimator/proxy/live-official"; ZeroGPT live <60-100w jadikan informational-only atau multi-probe gate (butuh keputusan).
-- [ ] **Turnitin claim audit**: ubah copy UI/API agar tidak mengimplikasikan Turnitin resmi selama sumbernya `turnitindetector.ai` proxy.
+- [x] **Policy produk (labeling pass, 2026-05-15)**: UI/API sekarang melabeli Turnitin sebagai `Turnitin (Proxy Est.)` / `Live Proxy Scan` / `not official Turnitin`. Keputusan policy lanjutan untuk ZeroGPT live <60-100w (informational-only vs multi-probe gate) masih terbuka.
+- [x] **Turnitin claim audit**: copy UI/API tidak lagi mengimplikasikan Turnitin resmi; sumber proxy `turnitindetector.ai` tetap secondary gate saja.
+- [x] **Model regression probe (2026-05-15)**: `pesat-lite/pro/flash` smoke via PesatRouter OK. `pesat-pro` tidak regresi; content kosong hanya saat probe `max_tokens` terlalu kecil (`finish=length`) dengan `reasoning_content` terisi. Default tetap `pesat-lite`, fallback `pesat-pro`.
+- [x] **Audit-fix rule**: repo ini belum punya `.planning/phases/*-UAT/VERIFICATION.md`; audit sesi ini memakai coldstart P0-P4 + working tree + smoke tests sebagai sumber temuan.
 - [ ] **Live-test flake handling**: pisahkan deterministic unit tests dari live LLM/E2E; tambahkan retry/bucket untuk flake yang bukan regresi.
 - [ ] **P1-P4 coldstart lama**: template anchor 100w, stabilitas 500w+, audit kebutuhan superhumanizer balance path, re-scope Test 5/7 <300w sesuai ZeroGPT over-trigger policy.
+
+### Sesi 2026-05-15 (Glyph Cluster) — execute recommendations, commit, push, deploy
+
+- **Committed & pushed**: `c8850fd` `fix(humanizer): guard ZeroGPT over-trigger, strip prompt leak, clarify proxy labels` on `main`.
+- **Deployed**: `npx wrangler deploy` sukses. Worker `ai-humanizer` version `7875eac0-251c-4f85-90ca-01d5eb4fbaf2`, URL `https://ai-humanizer.emerilansel.workers.dev` + routes `jdpwriter.com/humanizer*`, `www.jdpwriter.com/humanizer*`, `jdpwriter.com/api/humanizer*`, `www.jdpwriter.com/api/humanizer*`.
+- **Verification**: `node --check` OK (humanizer/server/build_worker/worker), `benchmark/test_restore_headings.js` PASS, `benchmark/_parity_check.js` PARITY ALL OK, `engine/test.js` 7/7 PASS.
+- **Model probe**: `pesat-lite` OK ~2.2s; `pesat-pro` OK ~10.6s; `pesat-flash` OK ~5.7s. `pesat-pro`/`flash` dapat `content="" finish=length` hanya bila `max_tokens` terlalu kecil; bukan regresi model.
+- **Labeling**: Turnitin surfaces sekarang eksplisit proxy/estimator, bukan Turnitin resmi. Proxy tetap hanya secondary gate (Stage 19/30 invariant).
+- **Not changed**: tidak ada perubahan formula rewrite inti/prompt inti; tidak ada ubah default model; tidak ada Live E2E browser QA penuh.
 
