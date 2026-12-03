@@ -241,9 +241,47 @@ function mechanicalClean(text) {
 }
 
 // Deterministic Punctuation & Connective Cleanup (Strictly preserves \n\n, headings, and lists)
+function stripPromptLeak(text) {
+  if (!text) return text;
+  const strongMarkers = [
+    'DOCUMENT FORMAT & HEADING PRESERVATION',
+    'DOCUMENT FORMAT PRESERVATION',
+    'EXACT DOCUMENT FORMAT & HEADING PRESERVATION',
+    'CORE BALANCED RULES',
+    'ABSOLUTE BANS ACROSS ALL DETECTORS',
+    'Respond ONLY with the rewritten text',
+    'Original Text:',
+    'OBJECTIVE:',
+    'TRANSFORMATION RULES (APPLY TO EVERY PASSAGE):'
+  ];
+  const markerHits = strongMarkers.filter(m => text.includes(m)).length;
+  if (markerHits < 2) return text;
+
+  let salvaged = text;
+  const respondIdx = salvaged.lastIndexOf('Respond ONLY with the rewritten text:');
+  if (respondIdx !== -1) {
+    salvaged = salvaged.slice(respondIdx + 'Respond ONLY with the rewritten text:'.length).trim();
+  }
+  const origIdx = salvaged.lastIndexOf('\nOriginal Text:\n');
+  if (origIdx !== -1) {
+    const tail = salvaged.slice(origIdx + '\nOriginal Text:\n'.length).trim();
+    const tailHits = strongMarkers.filter(m => tail.includes(m)).length;
+    if (tailHits < 2 && tail.length > 20) salvaged = tail;
+  }
+
+  const leakLine = /^(DOCUMENT FORMAT|EXACT DOCUMENT FORMAT|CORE BALANCED RULES|ABSOLUTE BANS|OBJECTIVE:|TRANSFORMATION RULES|Respond ONLY with the rewritten text|Original Text:|-\s+(Preserve all titles|Maintain the exact|LANGUAGE: Output MUST|Strict sentence length|Mix short 3-6|Replace abstract nominalizations|Do NOT use repetitive templates|Neutralize ChatGPT green-list|Clean, educated, objective voice|Use natural prepositional openers|Remove Anthropic\/Claude hallmarks|ZERO em-dashes|ZERO participial|ZERO connective openers|ZERO copula avoidance|ZERO comparative contrast|ZERO moralizing closing|Keep 100% of facts)|\d+\.\s+(DYNAMIC BURSTINESS|NATURAL HUMAN VOCABULARY|CONVERSATIONAL & SCHOLARLY))/i;
+  const cleanedLines = salvaged.split(/\r?\n/).filter(line => !leakLine.test(line.trim()));
+  salvaged = cleanedLines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+
+  const remainingHits = strongMarkers.filter(m => salvaged.includes(m)).length;
+  if (salvaged.length < 30 || remainingHits >= 2) return text;
+  return salvaged;
+}
+
 function cleanFormattingOnly(text) {
   if (!text) return '';
-  const paragraphs = text.split(/\r?\n\s*\r?\n/);
+  let t = stripPromptLeak(text);
+  const paragraphs = t.split(/\r?\n\s*\r?\n/);
 
   const cleanedParas = paragraphs.map(para => {
     const lines = para.split(/\r?\n/);
@@ -470,7 +508,7 @@ function analyzeSentences(text) {
 
   const detectors = {
     turnitin: {
-      name: 'Turnitin (T-Checker)',
+      name: 'Turnitin (Proxy Est.)',
       passed: turnitinWordPercent <= 20,
       score: turnitinWordPercent + '% AI'
     },
@@ -869,6 +907,20 @@ RULES:
   return callLLM(systemPrompt, userPrompt, 0.82, 0.20);
 }
 
+function isZeroGptOvertriggerSuspected(result, text) {
+  if (!result || result.scanFailed) return false;
+  const words = String(text || '').split(/\s+/).filter(Boolean).length;
+  const fake = Number(result.fakePercentage || 0);
+  const isHuman = typeof result.isHuman === 'number' ? result.isHuman : null;
+  const feedback = String(result.feedback || '');
+  // Known upstream contradiction: fake 100% but API says "Most Likely Human..." / high isHuman.
+  if (fake >= 85 && isHuman !== null && isHuman >= 40) return true;
+  if (fake >= 90 && /most likely human/i.test(feedback)) return true;
+  // Coldstart-documented over-trigger: live ZeroGPT unreliable for short docs.
+  if (words > 0 && words < 60 && fake >= 80) return true;
+  return false;
+}
+
 // Live scanner function against official ZeroGPT.com API
 function scanZeroGptLive(text) {
   return new Promise((resolve) => {
@@ -1162,7 +1214,11 @@ async function autoLoopHumanize(rawInput, mode = 'universal', onProgress) {
   if (zRes.status === 'fulfilled' && zRes.value) zeroGptScanResult = zRes.value;
 
   const turnitinRate = (!liveScanResult || liveScanResult.scanFailed) ? 100 : ((liveScanResult.aiRateResult && liveScanResult.aiRateResult.Turnitin) || 0) * 100;
-  const zeroGptRate = (!zeroGptScanResult || zeroGptScanResult.scanFailed) ? 100 : (zeroGptScanResult.fakePercentage || 0);
+  const rawZeroGptRate = (!zeroGptScanResult || zeroGptScanResult.scanFailed) ? 100 : (zeroGptScanResult.fakePercentage || 0);
+  const zeroGptOvertrigger = isZeroGptOvertriggerSuspected(zeroGptScanResult, currentText);
+  // Don't let a contradictory/short-doc ZeroGPT live signal drive the rewrite loop;
+  // we still report it in evaluation, but do not churn sentences against a broken upstream signal.
+  const zeroGptRate = zeroGptOvertrigger ? 0 : rawZeroGptRate;
 
   // Targeted parallel closed-loop ONLY if detectors flag the text (> 20% AI).
   // Thresholds synced with build_worker.js (both were once 20/20/20; the
@@ -1227,7 +1283,8 @@ async function autoLoopHumanize(rawInput, mode = 'universal', onProgress) {
       } catch (e) {}
 
       const tRate = (!liveScanResult || liveScanResult.scanFailed) ? 100 : ((liveScanResult.aiRateResult && liveScanResult.aiRateResult.Turnitin) || 0) * 100;
-      const zRate = (!zeroGptScanResult || zeroGptScanResult.scanFailed) ? 100 : (zeroGptScanResult.fakePercentage || 0);
+      const zRaw = (!zeroGptScanResult || zeroGptScanResult.scanFailed) ? 100 : (zeroGptScanResult.fakePercentage || 0);
+      const zRate = isZeroGptOvertriggerSuspected(zeroGptScanResult, currentText) ? 0 : zRaw;
       if (tRate <= 20 && zRate <= 20) break;
 
       const nextTurnitin = (liveScanResult?.class === 'ai' || tRate > 20)
@@ -1251,18 +1308,24 @@ async function autoLoopHumanize(rawInput, mode = 'universal', onProgress) {
 
   // If real ZeroGPT was scanned, update detector scoreboard with authentic ZeroGPT data
   if (zeroGptScanResult && !zeroGptScanResult.scanFailed) {
+    const suspectedOvertrigger = isZeroGptOvertriggerSuspected(zeroGptScanResult, currentText);
     // Pass/fail must come from the LIVE verdict only. The old 4th term
     // (evaluation.zeroGptScore <= 20) read the local estimator BEFORE this
     // block overwrote it, so a live 100% AI still rendered passed:true —
     // the same contradiction class as the Bug-2 false negative.
-    const zgPass = (zeroGptScanResult.fakePercentage <= 35) ||
+    const zgPass = !suspectedOvertrigger && (
+      (zeroGptScanResult.fakePercentage <= 35) ||
       (typeof zeroGptScanResult.isHuman === 'number' && zeroGptScanResult.isHuman >= 40) ||
-      (zeroGptScanResult.feedback && /human/i.test(zeroGptScanResult.feedback));
+      (zeroGptScanResult.feedback && /human/i.test(zeroGptScanResult.feedback))
+    );
     evaluation.detectors.zerogpt = {
       name: 'ZeroGPT (Official Live)',
       passed: Boolean(zgPass),
       score: zeroGptScanResult.fakePercentage + '% AI',
-      feedback: zeroGptScanResult.feedback
+      feedback: suspectedOvertrigger
+        ? (String(zeroGptScanResult.feedback || '') + ' [suspected over-trigger: short/conflicting live signal; not gated]').trim()
+        : zeroGptScanResult.feedback,
+      suspectedOvertrigger
     };
     evaluation.zeroGptScore = zeroGptScanResult.fakePercentage;
   }
@@ -1277,7 +1340,7 @@ async function autoLoopHumanize(rawInput, mode = 'universal', onProgress) {
     const turnitinPct = Math.round(liveScanResult.aiRateResult.Turnitin * 100);
     const isPassed = evaluation.turnitinScore <= 20 || turnitinPct <= 35;
     evaluation.detectors.turnitin = {
-      name: 'Turnitin (T-Checker)',
+      name: 'Turnitin (Proxy Est.)',
       passed: Boolean(isPassed),
       score: evaluation.turnitinScore + '% AI'
     };
