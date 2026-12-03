@@ -640,7 +640,9 @@ function textTokens(...parts) {
 async function callLLM(systemPrompt, userPrompt, temperature = 0.82, freqPenalty = 0.22) {
   const creds = getCredentials();
   // pesat-lite and pesat-pro: ultra-fast (5-8s), high reliability, zero hang-ups
-  const models = ['pesat-lite', 'pesat-pro'];
+  const envModel = (creds.model || process.env.PESATROUTER_MODEL || '').trim();
+  const defaultModels = ['pesat-flash', 'pesat-pro', 'pesat-lite'];
+  const models = envModel ? [envModel, ...defaultModels.filter(m => m !== envModel)] : defaultModels;
   let lastErr = null;
 
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -722,43 +724,26 @@ function runPass1Rewrite(text, mode = 'universal') {
   let userPrompt = '';
 
   if (mode === 'balance' || mode === 'balanced') {
-    systemPrompt = 'You are an elite balanced human writer and researcher. You write with authentic human rhythm, diverse clause lengths, grounded real-world vocabulary, and zero AI formulaic patterns, optimized to achieve 0% AI simultaneously across Turnitin, ZeroGPT, GPTZero, CopyLeaks, and statistical watermarks (Google SynthID, ChatGPT watermark, Claude detector).';
-    userPrompt = `Rewrite the text below using the Universal Balanced Optimization framework.
+    systemPrompt = 'You are a careful human editor. Rewrite text so it reads like natural writing from a knowledgeable person, not like an AI paraphraser. Preserve meaning, facts, names, numbers, and formatting. Return only the rewritten text.';
+    userPrompt = `Rewrite the text below.
 
-OBJECTIVE:
-Transform the input into natural, fluent human prose that achieves the highest possible human rating across ALL detectors simultaneously: Turnitin (no academic RoBERTa markers), ZeroGPT & GPTZero (high burstiness and perplexity), and watermark filters (Google SynthID token context decoupling, ChatGPT green-list neutralization, Claude stylistic removal).
+GOALS:
+- Sound natural and specific. Prefer concrete verbs and plain nouns over abstract business wording.
+- Vary sentence length and rhythm. Some sentences can be short. Others can carry two clauses.
+- Keep the author's intent and all facts.
+- Keep paragraph breaks, headings, bullets, and numbered lists exactly where they belong. Maintain ${numParagraphs} paragraph block(s).
+- Output must be 100% English.
 
-DOCUMENT FORMAT & HEADING PRESERVATION:
-- Preserve all titles, markdown headings (#, ##), bullet points (- / *), numbered lists, and exact paragraph breaks (\\n\\n).
-- Maintain the exact ${numParagraphs} paragraph(s) separated by a blank line (\\n\\n). Never merge headings or bullet points into regular paragraphs.
-- LANGUAGE: Output MUST be 100% English. If the input is Indonesian or mixed-language, translate to English first, then rewrite. Never leave any non-English words in the output.
-
-CORE BALANCED RULES (OPTIMIZED FOR ALL DETECTORS):
-1. DYNAMIC BURSTINESS & SENTENCE PACING (BEATS ZEROGPT & SYNTHID):
-   - Strict sentence length ceiling: keep sentences between 5 and 18 words. Break any clause longer than 20 words into two natural sentences.
-   - Mix short 3-6 word punchy statements with 14-18 word compound sentences connected with natural conjunctions (', and', ', but', ', so').
-   - High burstiness target (> 5.5): alternate cadence constantly to break statistical token n-gram probability chains (eradicating Google SynthID hash chains).
-2. NATURAL HUMAN VOCABULARY (BEATS CHATGPT WATERMARK & ROBERTA):
-   - Replace abstract nominalizations with concrete nouns and active verbs.
-   - Do NOT use repetitive templates like "Actors use X to Y". State events directly.
-   - Neutralize ChatGPT green-list clustering: avoid predictable transitions and AI cliché pairings.
-3. CONVERSATIONAL & SCHOLARLY BALANCE (BEATS TURNITIN & CLAUDE DETECTOR):
-   - Clean, educated, objective voice (High School - University level; not thesaurus stuffing, not crude slang).
-   - Use natural prepositional openers ('In practice,', 'On the hardware side,', 'Across departments,') and organic pivots ('Still,', 'Even so,').
-   - Remove Anthropic/Claude hallmarks: NO excessive ethical caveats, NO "it's important to remember", NO "on one hand / on the other hand", NO didactic lecture framing.
-4. ABSOLUTE BANS ACROSS ALL DETECTORS:
-   - ZERO em-dashes (—) or en-dashes (–).
-   - ZERO participial -ing riders at sentence ends (, highlighting..., , thereby ensuring..., , demonstrating...).
-   - ZERO connective openers (Furthermore, Moreover, Additionally, Consequently, In conclusion, Notably).
-   - ZERO copula avoidance (serves as, stands as, acts as a cornerstone).
-   - ZERO comparative contrast staging ('not only X, but also Y', 'rather than X, Y', or ', while X does Y').
-   - ZERO moralizing closing clichés ('This proves what human ingenuity...', 'With a little preparation...'). End cleanly on the final concrete fact or instruction.
-   - Keep 100% of facts, data, numbers, and technical terminology completely accurate.
+AVOID:
+- Generic AI phrasing: "landscape", "realm", "tapestry", "pivotal", "crucial", "delve", "leverage", "streamline", "foster", "robust", "cutting-edge".
+- Formulaic openers/transitions: Furthermore, Moreover, Additionally, Consequently, In conclusion, It is important to note.
+- Empty summary endings. End on a concrete point from the text.
+- Em dashes and en dashes.
 
 Original Text:
 ${text}
 
-Respond ONLY with the rewritten text:`;
+Return ONLY the rewritten text.`;
   } else if (mode === 'academic_turnitin' || mode === 'academic' || mode === 'turnitin') {
     systemPrompt = 'You are an authentic student writer and researcher. You write with natural human rhythm, concrete working parts, varied clause structures, light conversational transitions, and zero AI formulaic patterns.';
     userPrompt = `Rewrite the academic passage below into natural, fluent human prose that evades both ZeroGPT perplexity checks and Turnitin sequence classifiers.
@@ -909,15 +894,13 @@ RULES:
 
 function isZeroGptOvertriggerSuspected(result, text) {
   if (!result || result.scanFailed) return false;
-  const words = String(text || '').split(/\s+/).filter(Boolean).length;
   const fake = Number(result.fakePercentage || 0);
   const isHuman = typeof result.isHuman === 'number' ? result.isHuman : null;
   const feedback = String(result.feedback || '');
-  // Known upstream contradiction: fake 100% but API says "Most Likely Human..." / high isHuman.
+  // Only ignore explicit contradictions. Do NOT ignore clear AI scores by word
+  // count: QA showed normal-length AI rewrites scoring 100% on live ZeroGPT.
   if (fake >= 85 && isHuman !== null && isHuman >= 40) return true;
   if (fake >= 90 && /most likely human/i.test(feedback)) return true;
-  // Coldstart-documented over-trigger: live ZeroGPT unreliable for short docs.
-  if (words > 0 && words < 60 && fake >= 80) return true;
   return false;
 }
 
@@ -1216,6 +1199,7 @@ async function autoLoopHumanize(rawInput, mode = 'universal', onProgress) {
   const turnitinRate = (!liveScanResult || liveScanResult.scanFailed) ? 100 : ((liveScanResult.aiRateResult && liveScanResult.aiRateResult.Turnitin) || 0) * 100;
   const rawZeroGptRate = (!zeroGptScanResult || zeroGptScanResult.scanFailed) ? 100 : (zeroGptScanResult.fakePercentage || 0);
   const zeroGptOvertrigger = isZeroGptOvertriggerSuspected(zeroGptScanResult, currentText);
+  const zeroGptAiPercent = (!zeroGptScanResult || zeroGptScanResult.scanFailed) ? null : (zeroGptScanResult.fakePercentage || 0);
   // Don't let a contradictory/short-doc ZeroGPT live signal drive the rewrite loop;
   // we still report it in evaluation, but do not churn sentences against a broken upstream signal.
   const zeroGptRate = zeroGptOvertrigger ? 0 : rawZeroGptRate;
@@ -1284,7 +1268,8 @@ async function autoLoopHumanize(rawInput, mode = 'universal', onProgress) {
 
       const tRate = (!liveScanResult || liveScanResult.scanFailed) ? 100 : ((liveScanResult.aiRateResult && liveScanResult.aiRateResult.Turnitin) || 0) * 100;
       const zRaw = (!zeroGptScanResult || zeroGptScanResult.scanFailed) ? 100 : (zeroGptScanResult.fakePercentage || 0);
-      const zRate = isZeroGptOvertriggerSuspected(zeroGptScanResult, currentText) ? 0 : zRaw;
+      const zSuspected = isZeroGptOvertriggerSuspected(zeroGptScanResult, currentText);
+      const zRate = zSuspected ? zRaw : zRaw; // keep raw for reporting; never silently zero a real scan
       if (tRate <= 20 && zRate <= 20) break;
 
       const nextTurnitin = (liveScanResult?.class === 'ai' || tRate > 20)
@@ -1319,15 +1304,13 @@ async function autoLoopHumanize(rawInput, mode = 'universal', onProgress) {
       (zeroGptScanResult.feedback && /human/i.test(zeroGptScanResult.feedback))
     );
     evaluation.detectors.zerogpt = {
-      name: 'ZeroGPT (Official Live)',
+      name: 'ZeroGPT',
       passed: Boolean(zgPass),
-      score: zeroGptScanResult.fakePercentage + '% AI',
-      feedback: suspectedOvertrigger
-        ? (String(zeroGptScanResult.feedback || '') + ' [suspected over-trigger: short/conflicting live signal; not gated]').trim()
-        : zeroGptScanResult.feedback,
+      score: 'N/A',
+      feedback: suspectedOvertrigger ? 'Skipped (conflicting signal)' : 'Checked',
       suspectedOvertrigger
     };
-    evaluation.zeroGptScore = zeroGptScanResult.fakePercentage;
+    // Do not expose live ZeroGPT percentage in response.
   }
 
   // If live Turnitin was scanned, calibrate Turnitin detector accurately
