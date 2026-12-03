@@ -1,0 +1,25 @@
+{
+  "date": "2026-05-15",
+  "method": "engine/humanizer.js scanZeroGptLive(), 5 runs each, 1500ms delay, human-written samples (not AI-generated, not humanized)",
+  "samples": {
+    "100w-humanlike": {
+      "words": 96,
+      "runs": 5,
+      "okCount": 5,
+      "values": [100,100,100,100,100],
+      "mean": 100, "min": 100, "max": 100, "stddev": 0,
+      "feedback": "Your Text is AI/GPT Generated",
+      "isHuman": 0
+    },
+    "300w-humanlike": {
+      "words": 291,
+      "runs": 5,
+      "okCount": 5,
+      "values": [100,100,100,100,100],
+      "mean": 100, "min": 100, "max": 100, "stddev": 0,
+      "feedback": "Your Text is AI/GPT Generated",
+      "isHuman": 0
+    }
+  },
+  "conclusion": "Live ZeroGPT returned 100% AI for clearly human-written 100w and 300w samples in 10/10 runs. Live ZeroGPT is unreliable as a pass/fail gate for this product; treat as informational/suspected-overtrigger only."
+}

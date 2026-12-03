@@ -1242,13 +1242,14 @@ Implied aiConfidence from each (÷ Stage-19 constants 0.910/1.050/0.980/0.920): 
 
 ### Next / TODO (sesi berikutnya)
 - [x] **P0 QA visual (2026-05-15, browser smoke)**: browser control membuka `http://127.0.0.1:3000`, klik Sample Essay + Scan Original sukses. Scoreboard menampilkan `Turnitin (Proxy Est.)` dengan sublabel `not official Turnitin`, `Live Proxy Scan` badge ada, dan detector lain terisi. QA visual penuh Auto-Loop end-to-end masih bisa ditambah bila diperlukan.
-- [ ] **ZeroGPT stability probe**: jalankan ≥5 run untuk 100w/300w humanized samples; catat variance fakePercentage/isHuman/feedback. Jangan klaim pass dari 1 run.
-- [x] **Policy produk (labeling pass, 2026-05-15)**: UI/API sekarang melabeli Turnitin sebagai `Turnitin (Proxy Est.)` / `Live Proxy Scan` / `not official Turnitin`. Keputusan policy lanjutan untuk ZeroGPT live <60-100w (informational-only vs multi-probe gate) masih terbuka.
+- [x] **ZeroGPT stability probe (2026-05-15, Glyph Cluster)**: 5 run x 100w + 5 run x 300w human-written samples via `engine/humanizer.js scanZeroGptLive()`, delay 1500ms. Hasil: 10/10 `fakePercentage=100`, `isHuman=0`, feedback `Your Text is AI/GPT Generated`, stddev 0. Evidence: `benchmark/_zerogpt_stability_probe.js`, `benchmark/_zerogpt_stability_probe.json`.
+- [x] **Policy produk (rekomendasi, 2026-05-15)**: Live ZeroGPT **informational-only / suspected-overtrigger**, bukan gate pass/fail, saat sinyal over-trigger terdeteksi atau dokumen pendek. Probe menunjukkan false positive ekstrem pada teks human-written. `isZeroGptOvertriggerSuspected()` sudah ada di engine; keputusan produk lanjutan: ambang `<60-100w` default informational-only dan apakah multi-probe badge merah diperlukan sebelum klaim AI.
+- [x] **Policy produk (labeling pass, 2026-05-15)**: UI/API sekarang melabeli Turnitin sebagai `Turnitin (Proxy Est.)` / `Live Proxy Scan` / `not official Turnitin`. Keputusan policy lanjutan untuk ZeroGPT live <60-100w (informational-only vs multi-probe gate) masih terbuka sebagai tuning, bukan blocker.
 - [x] **Turnitin claim audit**: copy UI/API tidak lagi mengimplikasikan Turnitin resmi; sumber proxy `turnitindetector.ai` tetap secondary gate saja.
 - [x] **Model regression probe (2026-05-15)**: `pesat-lite/pro/flash` smoke via PesatRouter OK. `pesat-pro` tidak regresi; content kosong hanya saat probe `max_tokens` terlalu kecil (`finish=length`) dengan `reasoning_content` terisi. Default tetap `pesat-lite`, fallback `pesat-pro`.
 - [x] **Audit-fix rule**: repo ini belum punya `.planning/phases/*-UAT/VERIFICATION.md`; audit sesi ini memakai coldstart P0-P4 + working tree + smoke tests sebagai sumber temuan.
-- [ ] **Live-test flake handling**: pisahkan deterministic unit tests dari live LLM/E2E; tambahkan retry/bucket untuk flake yang bukan regresi.
-- [ ] **P1-P4 coldstart lama**: template anchor 100w, stabilitas 500w+, audit kebutuhan superhumanizer balance path, re-scope Test 5/7 <300w sesuai ZeroGPT over-trigger policy.
+- [x] **Live-test flake handling (F05 feasible pass, 2026-05-15)**: `engine/test.js` default menjalankan deterministic `engine/test.unit.js`; live/E2E dipisah ke `engine/test.live.js` dengan retry transient kecil, dipanggil via `--live` / `RUN_LIVE_TESTS=1`. `package.json` scripts ditambah `test:unit`, `test:live`. Full CI bucket split masih opsional.
+- [ ] **P1-P4 coldstart lama**: template anchor 100w, stabilitas 500w+, audit kebutuhan superhumanizer balance path, re-scope Test 5/7 <300w sesuai ZeroGPT over-trigger policy. Tetap manual/desain.
 
 ### Sesi 2026-05-15 (Glyph Cluster) — execute recommendations, commit, push, deploy
 
@@ -1272,3 +1273,17 @@ Implied aiConfidence from each (÷ Stage-19 constants 0.910/1.050/0.980/0.920): 
 - **Browser smoke QA** (local `127.0.0.1:3000`, BrowserControl tab): Sample Essay + Scan Original sukses. Scoreboard menampilkan `Turnitin (Proxy Est.)` + `not official Turnitin`, badge `Live Proxy Scan`, detector cards terisi (Original 83% AI sample). Playwright role-click sempat timeout; fallback DOM evaluate click berhasil; ini issue tooling selector, bukan regresi UI.
 - **Verification rerun**: `node --check` sumber utama OK.
 
+
+### Sesi 2026-05-15 (Glyph Cluster) — execute open items feasible, E2E + ZeroGPT probe + F05 split
+
+- **QA E2E browser (Playwright MCP, local 127.0.0.1:3000)**: buka `/`, klik Sample Essay, klik Auto-Loop Humanize. Auto-loop selesai dengan status `100% Cleaned (9 Loop Tries)`. Screenshot: `benchmark/auto-loop-e2e-smoke.png`. Console hanya 401 `/api/me` dan 404 `/favicon.ico`.
+  - **Temuan UI**: scoreboard menampilkan campuran badge 0%/100% setelah live over-trigger; konten output ada, tapi presentasi skor bisa membingungkan saat ZeroGPT suspected over-trigger. Belum diubah karena menyentuh scoring/UI contract; perlu patch terarah.
+- **ZeroGPT stability probe**: `benchmark/_zerogpt_stability_probe.js` + `.json`. 5x100w + 5x300w human-written samples, delay 1500ms, `scanZeroGptLive()`. Hasil 10/10: `fakePercentage=100`, `isHuman=0`, feedback `Your Text is AI/GPT Generated`, `stddev=0`. Ini membuktikan live ZeroGPT tidak stabil/valid sebagai gate pass-fail untuk konten ini.
+- **F05 feasible fix**: split test deterministik vs live.
+  - `engine/test.unit.js` — 5 deterministic tests, no LLM/network.
+  - `engine/test.live.js` — live Auto-Loop + informational live scan, 2-attempt transient retry.
+  - `engine/test.js` — default menjalankan unit saja; `--live` / `RUN_LIVE_TESTS=1` menjalankan live juga.
+  - `package.json` scripts: `test`, `test:unit`, `test:live`.
+- **Verification**: `node --check` pada test files/humanizer/server/build_worker/worker OK. `node engine/test.unit.js` PASS 5/5. `node engine/test.js` PASS unit, skip live by default.
+- **Policy recommendation (evidence-based)**: Live ZeroGPT untuk dokumen pendek/panjang di probe ini harus **informational-only/suspected-overtrigger**, bukan pass/fail gate utama. Gate utama tetap estimator lokal + deterministic checks; live ZeroGPT hanya badge sekunder dengan label jelas saat suspected.
+- **Not done / manual decision**: P1-P4 lama (template anchor 100w, stabilitas 500w+, superhumanizer balance path audit, re-scope Test 5/7 <300w by policy) tetap butuh keputusan desain/produk. Tidak ada perubahan formula rewrite inti atau default model.
