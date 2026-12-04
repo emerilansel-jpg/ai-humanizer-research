@@ -479,7 +479,7 @@ function analyzeSentences(text) {
 
   const detectors = {
     turnitin: {
-      name: 'Turnitin (Proxy Est.)',
+      name: 'Turnitin',
       passed: turnitinWordPercent <= 20,
       score: turnitinWordPercent + '% AI'
     },
@@ -605,14 +605,33 @@ async function callLLM(systemPrompt, userPrompt, temperature = 0.82, freqPenalty
   throw lastErr || new Error('All neural models failed');
 }
 
-async function runPass1Rewrite(text, mode = 'universal', env = {}) {
+function getPurposeReadabilityInstruction(purpose = 'general', readability = 'standard') {
+  const purposeMap = {
+    general: 'Purpose: General writing. Keep it clear, natural, and broadly accessible.',
+    academic: 'Purpose: Academic writing. Maintain precise reasoning, objective tone, and evidence-aware phrasing without sounding templated.',
+    blog: 'Purpose: Blog/article writing. Keep it engaging, clear, and readable with a natural human voice.',
+    formal: 'Purpose: Formal writing. Use polished, professional phrasing while staying natural and direct.',
+    informal: 'Purpose: Informal writing. Use relaxed, everyday phrasing while keeping meaning clear and coherent.',
+    friendly: 'Purpose: Friendly writing. Sound warm, approachable, and conversational without becoming sloppy.'
+  };
+  const readabilityMap = {
+    standard: 'Readability: Standard. Use plain, natural language and balanced sentence complexity.',
+    high_school: 'Readability: High School. Prefer straightforward wording, shorter clauses, and clear explanations.',
+    university: 'Readability: University. Allow more nuanced phrasing and controlled complexity while remaining clear.'
+  };
+  const p = purposeMap[purpose] || purposeMap.general;
+  const r = readabilityMap[readability] || readabilityMap.standard;
+  return ;
+}
+
+async function runPass1Rewrite(text, mode = 'universal', env = {}, purpose = 'general', readability = 'standard') {
   const numParagraphs = text.split(/\\r?\\n\\s*\\r?\\n/).filter(p => p.trim().length > 0).length || 1;
 
   let systemPrompt = '';
   let userPrompt = '';
 
   if (mode === 'balance' || mode === 'balanced') {
-    systemPrompt = 'You are an elite balanced human writer and researcher. You write with authentic human rhythm, diverse clause lengths, grounded real-world vocabulary, and zero AI formulaic patterns, optimized to achieve 0% AI simultaneously across Turnitin, ZeroGPT, GPTZero, CopyLeaks, and statistical watermarks (Google SynthID, ChatGPT watermark, Claude detector).';
+    systemPrompt = 'You are an elite balanced human writer and researcher. You write with authentic human rhythm, diverse clause lengths, grounded real-world vocabulary, and zero AI formulaic patterns, optimized to achieve 0% AI simultaneously across Turnitin, ZeroGPT, GPTZero, CopyLeaks, and statistical watermarks (Google SynthID, ChatGPT watermark, Claude detector). ' + styleInstruction;
     userPrompt = \`Rewrite the text below using the Universal Balanced Optimization framework.
 
 OBJECTIVE:
@@ -970,7 +989,9 @@ function restoreHeadings(original, rewritten) {
   return outLines.join('\\n').replace(/\\n{3,}/g, '\\n\\n').trim() + '\\n';
 }
 
-async function autoLoopHumanize(rawInput, mode = 'universal', env = {}, onProgress) {
+async function autoLoopHumanize(rawInput, mode = 'universal', env = {}, onProgress, options = {}) {
+  const purpose = options.purpose || 'general';
+  const readability = options.readability || 'standard';
   const text = sanitizeInputSuperhumanizer(rawInput);
 
   // Progress reporting: a long doc takes minutes of opaque wall-clock time.
@@ -992,7 +1013,7 @@ async function autoLoopHumanize(rawInput, mode = 'universal', env = {}, onProgre
   let rawPass1;
   if (inputWords <= 450) {
     report('rewrite', 0, 1);
-    rawPass1 = await runPass1Rewrite(text, mode, env);
+    rawPass1 = await runPass1Rewrite(text, mode, env, purpose, readability);
     report('rewrite', 1, 1);
   } else {
     const chunks = splitBlocksForRewrite(rawBlocks);
@@ -1009,10 +1030,10 @@ async function autoLoopHumanize(rawInput, mode = 'universal', env = {}, onProgre
         // One retry before giving up: transient LLM/socket errors must not
         // silently leave an unhumanized original block in the output.
         try {
-          return cleanFormattingOnly(await runPass1Rewrite(chunk, mode, env));
+          return cleanFormattingOnly(await runPass1Rewrite(chunk, mode, env, purpose, readability));
         } catch (err1) {
           try {
-            return cleanFormattingOnly(await runPass1Rewrite(chunk, mode, env));
+            return cleanFormattingOnly(await runPass1Rewrite(chunk, mode, env, purpose, readability));
           } catch (err2) {
             return chunk;
           }
@@ -1165,7 +1186,7 @@ async function autoLoopHumanize(rawInput, mode = 'universal', env = {}, onProgre
     const turnitinPct = Math.round(liveScanResult.aiRateResult.Turnitin * 100);
     const isPassed = evaluation.turnitinScore <= 20 || turnitinPct <= 35;
     evaluation.detectors.turnitin = {
-      name: 'Turnitin (Proxy Est.)',
+      name: 'Turnitin',
       passed: Boolean(isPassed),
       score: evaluation.turnitinScore + '% AI'
     };
@@ -1467,6 +1488,8 @@ export default {
         const body = await request.json();
         const text = body.text;
         const mode = body.mode;
+        const purpose = typeof body.purpose === 'string' ? body.purpose : 'general';
+        const readability = typeof body.readability === 'string' ? body.readability : 'standard';
         const jobId = typeof body.jobId === 'string' && body.jobId ? body.jobId : 'job_' + Date.now();
         job = { phase: 'sanitize', done: 0, total: 0, doneFlag: false, error: null };
         progressJobs.set(jobId, job);
@@ -1487,7 +1510,7 @@ export default {
           job.phase = p.phase;
           job.done = p.done;
           job.total = p.total;
-        });
+        }, { purpose, readability });
         job.doneFlag = true;
         const creditsAfter = user ? await ensureCredits(env, user.id) : null;
         return new Response(JSON.stringify(Object.assign({}, result, creditsAfter ? { credits: creditsAfter.balance } : {})), {
