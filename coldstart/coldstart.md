@@ -1,5 +1,33 @@
 # Coldstart — AI Humanizer Engine & Research
 
+## 2026-10-15 — Deploy fix Pass 1 styleInstruction + open tasks
+
+- **Status:** DEPLOYED (code fix), DOCS UPDATED
+- **Commit:** `382bb3a` — `fix(humanizer): restore styleInstruction in Pass 1 rewrite`
+- **Push:** `origin/main` (`4df85ea..382bb3a`)
+- **Deploy:** `npx wrangler deploy` OK (wrangler 4.171.0)
+  - https://ai-humanizer.emerilansel.workers.dev
+  - jdpwriter.com/humanizer* (zone name: jdpwriter.com)
+  - www.jdpwriter.com/humanizer* (zone name: jdpwriter.com)
+  - jdpwriter.com/api/humanizer* (zone name: jdpwriter.com)
+  - www.jdpwriter.com/api/humanizer* (zone name: jdpwriter.com)
+  - Version ID: `e5dc1173-06b2-4d55-881e-d0f4415f7fa0`
+
+- **What was fixed:**
+  - `build_worker.js`/`worker.js`: `getPurposeReadabilityInstruction()` returned empty (`return ;`) and `runPass1Rewrite()` referenced `styleInstruction` without defining it, causing Pass 1 neural rewrite to throw (ReferenceError). Restored the purpose/readability instruction return value and defined `const styleInstruction = getPurposeReadabilityInstruction(purpose, readability);`.
+  - `engine/humanizer.js` already had the correct implementation; drift was in the worker build/source path.
+  - `engine/index.html` defensive hardening included in the same deploy: null/invalid-response guards for `startAutoLoop`/`rescanOutput`/`fixSentence` so bad API responses show errors instead of crashing the UI.
+
+- **Masalah / task yang mesti dikerjakan:**
+  - [ ] **Manual QA end-to-end (prioritas):** test humanize flow di https://jdpwriter.com/humanizer setelah deploy — input teks AI, jalankan Humanize, pastikan tidak error, auto-loop berhenti benar, tombol Stop bekerja, dan Fix Sentence/rescan menangani error dengan baik.
+  - [ ] **Verifikasi deteksi eksternal fresh:** karena Pass 1 sebelumnya rusak, hasil humanize sebelum fix tidak representatif. Jalankan uji manual baru (humanize sample -> cek ZeroGPT/Turnitin/detector lain) dan catat hasil nyata; jangan klaim lolos tanpa verifikasi.
+  - [ ] **Drift `engine/humanizer.js` vs `build_worker.js` vs `worker.js`:** logika prompt/Pass 1 terduplikasi. Bug ini muncul karena worker path drift dari engine. Task: satukan sumber (generate dari engine/shared module) atau tambah smoke test/parity check untuk fungsi kritis (`getPurposeReadabilityInstruction`, `runPass1Rewrite` signature/body markers).
+  - [ ] **Sinkronisasi artifact build:** `build_worker.js` membaca `engine/index.html` lalu menulis `worker.js`. Pastikan workflow commit selalu: edit source -> `node build_worker.js` -> commit `build_worker.js` + `worker.js` + `engine/index.html` bersama. Pertimbangkan script/CI check (`npm run build:worker` + diff clean).
+  - [ ] **Keamanan config:** `wrangler.toml` menyimpan `PESATROUTER_API_KEY` plain text di repo. Pertimbangkan pindah ke Wrangler secret/env non-committed; rotasi key jika repo/perangkat pernah terekspos.
+  - [ ] **ZeroGPT gap masih terbuka:** coldstart sebelumnya mencatat false positive/noise dan gap pass rate ZeroGPT. Butuh strategi rewrite + QA manual; jangan expose live ZeroGPT score.
+  - [ ] **Test coverage minimal:** tambah unit/smoke test untuk memastikan `getPurposeReadabilityInstruction()` return non-empty dan `runPass1Rewrite` memiliki `styleInstruction` terdefinisi (mock fetch/model call) agar regresi ini tidak terulang.
+
+
 ## 2026-10-15 — ZeroGPT QA hardening (no live-score reporting)
 
 - **Status:** PARTIAL (pipeline hardened; detector-gap refinement deferred by request)
