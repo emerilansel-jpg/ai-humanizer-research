@@ -350,12 +350,13 @@
     }
 
     function updateDetectorsUI(evalData) {
+      if (!evalData) return;
       currentEvaluation = evalData;
       // Gauge takes the worst of the local estimator and the AUTHENTIC
       // ZeroGPT verdict (api.zerogpt.com). turnitinScore is deliberately
       // excluded: turnitindetector.ai is a proven fake-metric proxy
       // (Stage 19: Turnitin proxy = aiConfidence * 0.910), never a real Turnitin score.
-      var aiScore = evalData.overallAiPercent;
+      var aiScore = Number(evalData.overallAiPercent || 0);
       var liveZero = typeof evalData.zeroGptScore === 'number' ? evalData.zeroGptScore : 0;
       aiScore = Math.max(aiScore, liveZero);
       var gauge = document.getElementById('gaugeElem');
@@ -400,6 +401,7 @@
     function renderHeatmapGrouped(evalData) {
       var box = document.getElementById('heatmapBox');
       box.innerHTML = '';
+      if (!evalData) return;
 
       if (!evalData.paragraphs || evalData.paragraphs.length === 0) {
         var pElem = document.createElement('p');
@@ -458,13 +460,16 @@
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ text: text })
         });
-        var data = await res.json();
+        var data = await res.json().catch(function () { return {}; });
+        if (!res.ok || data.error) throw new Error(data.error || ('Request failed (' + res.status + ')'));
+        if (!data.evaluation) throw new Error('Invalid response: missing evaluation');
         updateDetectorsUI(data.evaluation);
         renderHeatmapGrouped(data.evaluation);
         switchOutputTab('heatmap');
         document.getElementById('scanStatus').textContent = 'Original Input Scanned';
       } catch (err) {
-        alert('Scan failed: ' + err.message);
+        alert('Scan failed: ' + (err && err.message ? err.message : String(err)));
+        document.getElementById('scanStatus').textContent = 'Scan failed';
       }
     }
 
@@ -514,10 +519,16 @@
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ text: text, mode: mode, purpose: purpose, readability: readability, jobId: jobId })
         });
-        var data = await res.json();
+        var data = await res.json().catch(function () { return {}; });
+        if (!res.ok || data.error) {
+          throw new Error(data.error || ('Request failed (' + res.status + ')'));
+        }
+        if (!data.evaluation) {
+          throw new Error('Invalid response: missing evaluation');
+        }
 
         // Populate Right Panel ONLY - DO NOT touch inputText!
-        document.getElementById('outputText').value = data.rewritten;
+        document.getElementById('outputText').value = data.rewritten || '';
         updateWordCounts();
 
         // Surface updated credit balance (if logged in and charged)
@@ -528,13 +539,14 @@
         renderHeatmapGrouped(data.evaluation);
         switchOutputTab('clean');
 
-        document.getElementById('scanStatus').textContent = '100% Cleaned (' + data.retryTries + ' Loop Tries)';
+        document.getElementById('scanStatus').textContent = '100% Cleaned (' + (data.retryTries || 0) + ' Loop Tries)';
         closeFixer();
 
         // Lead capture: prompt for email after a successful run (guests only)
         maybePromptEmail();
       } catch (e) {
-        alert('Failed: ' + e.message);
+        alert('Failed: ' + (e && e.message ? e.message : String(e)));
+        document.getElementById('scanStatus').textContent = 'Auto-loop failed';
       } finally {
         if (pollTimer) clearInterval(pollTimer);
         btn.disabled = false;
@@ -635,7 +647,9 @@
             mode: document.getElementById('mode').value
           })
         });
-        var data = await res.json();
+        var data = await res.json().catch(function () { return {}; });
+        if (!res.ok || data.error) throw new Error(data.error || ('Request failed (' + res.status + ')'));
+        if (!data.rewritten) throw new Error('Invalid response: missing rewritten sentence');
 
         fullText = fullText.replace(selectedSentence.text, data.rewritten);
         outBox.value = fullText;
@@ -646,12 +660,14 @@
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ text: fullText })
         });
-        var scanData = await scanRes.json();
+        var scanData = await scanRes.json().catch(function () { return {}; });
+        if (!scanRes.ok || scanData.error) throw new Error(scanData.error || ('Rescan failed (' + scanRes.status + ')'));
+        if (!scanData.evaluation) throw new Error('Invalid rescan response: missing evaluation');
         updateDetectorsUI(scanData.evaluation);
         renderHeatmapGrouped(scanData.evaluation);
         closeFixer();
       } catch (e) {
-        alert('Failed to fix sentence: ' + e.message);
+        alert('Failed to fix sentence: ' + (e && e.message ? e.message : String(e)));
       } finally {
         btn.disabled = false;
         btn.textContent = '⚡ Re-humanize This Sentence';

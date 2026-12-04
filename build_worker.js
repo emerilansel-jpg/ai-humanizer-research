@@ -621,11 +621,12 @@ function getPurposeReadabilityInstruction(purpose = 'general', readability = 'st
   };
   const p = purposeMap[purpose] || purposeMap.general;
   const r = readabilityMap[readability] || readabilityMap.standard;
-  return ;
+  return \`\${p}\n\${r}\nApply this purpose/readability guidance without changing facts, meaning, or required formatting.\`;
 }
 
 async function runPass1Rewrite(text, mode = 'universal', env = {}, purpose = 'general', readability = 'standard') {
   const numParagraphs = text.split(/\\r?\\n\\s*\\r?\\n/).filter(p => p.trim().length > 0).length || 1;
+  const styleInstruction = getPurposeReadabilityInstruction(purpose, readability);
 
   let systemPrompt = '';
   let userPrompt = '';
