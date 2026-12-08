@@ -1404,6 +1404,8 @@ module.exports = {
   countSyllables,
   buildHumanizerPrompt: (text) => text,
   callLLM,
+  getPurposeReadabilityInstruction,
+  runPass1Rewrite,
   rehumanizeSentence,
   scanTurnitinLive,
   scanZeroGptLive,
