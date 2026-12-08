@@ -1,12 +1,15 @@
 // Deterministic unit tests - no LLM, no external network.
 const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
 const {
   mechanicalClean,
   calculateMetrics,
   checkFidelity,
   countSyllables,
   analyzeSentences,
-  validateFormat
+  validateFormat,
+  getPurposeReadabilityInstruction
 } = require('./humanizer.js');
 
 function test(name, fn) {
@@ -57,6 +60,21 @@ function test(name, fn) {
     const v = validateFormat(src, out);
     assert(v.ok === false, 'missing headings should be reported');
     assert(v.issues.some(i => /heading/i.test(i)), 'issue mentions heading');
+  });
+
+  await test('Test 6: Purpose/readability instruction is defined and non-empty (coldstart #28 regression)', () => {
+    assert(typeof getPurposeReadabilityInstruction === 'function', 'getPurposeReadabilityInstruction must be exported');
+    const s = getPurposeReadabilityInstruction('general', 'standard');
+    assert(typeof s === 'string' && s.trim().length > 40, 'instruction must be a non-empty string');
+    assert(/Purpose:/i.test(s), 'instruction must include Purpose guidance');
+    assert(/Readability:/i.test(s), 'instruction must include Readability guidance');
+
+    const root = path.join(__dirname, '..');
+    for (const rel of ['engine/humanizer.js', 'build_worker.js', 'worker.js']) {
+      const src = fs.readFileSync(path.join(root, rel), 'utf8');
+      assert(/function getPurposeReadabilityInstruction\(/.test(src), `${rel} must define getPurposeReadabilityInstruction`);
+      assert(/const\s+styleInstruction\s*=\s*getPurposeReadabilityInstruction\(/.test(src), `${rel} must define styleInstruction before prompt use`);
+    }
   });
 
   console.log('\nALL DETERMINISTIC UNIT TESTS PASSED.');
