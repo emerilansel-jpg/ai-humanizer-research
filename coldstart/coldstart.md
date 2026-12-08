@@ -1,5 +1,40 @@
 # Coldstart — AI Humanizer Engine & Research
 
+## 2026-12-08 — Remove Purpose/Readability UI + drift guards (deployed)
+
+- **Status:** DEPLOYED
+- **Commit:** `46b1295` — `fix(ui): remove purpose/readability controls and add worker drift guards`
+- **Push:** `origin/main` (`a0c7203..46b1295`)
+- **Deploy:** `npx wrangler deploy` OK (wrangler 4.171.1)
+  - https://ai-humanizer.emerilansel.workers.dev
+  - jdpwriter.com/humanizer* (zone name: jdpwriter.com)
+  - www.jdpwriter.com/humanizer* (zone name: jdpwriter.com)
+  - jdpwriter.com/api/humanizer* (zone name: jdpwriter.com)
+  - www.jdpwriter.com/api/humanizer* (zone name: jdpwriter.com)
+  - Version ID: `d718b447-5c52-4902-9d75-7054c484e95f`
+
+- **What changed:**
+  - Removed `Purpose` and `Readability` selectors from [engine/index.html](engine/index.html); auto-loop request no longer sends `purpose/readability`.
+  - Rebuilt [worker.js](worker.js) via `node build_worker.js` so the deployed bundle matches the UI (embedded HTML no longer contains those controls; backend still accepts defaults for compat).
+  - Exported `getPurposeReadabilityInstruction` and `runPass1Rewrite` from [engine/humanizer.js](engine/humanizer.js) for regression coverage.
+  - Added deterministic regression test in [engine/test.unit.js](engine/test.unit.js): `getPurposeReadabilityInstruction()` returns a non-empty instruction containing "Purpose:"/"Readability:" (coldstart #28).
+  - Added `build:worker` / `check:worker` scripts in [package.json](package.json) (coldstart #25 partial guard: build + syntax + parity).
+
+- **Verification:**
+  - `node --check engine/humanizer.js engine/server.js build_worker.js worker.js` PASS
+  - `node benchmark/_parity_check.js` PASS
+  - `node benchmark/test_restore_headings.js` PASS
+  - `node engine/test.unit.js` PASS (6/6)
+  - `node build_worker.js` PASS
+
+- **Masalah / task yang mesti dikerjakan:**
+  - [ ] **Manual QA end-to-end (prioritas):** cek https://jdpwriter.com/humanizer setelah deploy — pastikan dropdown Purpose/Readability sudah tidak tampil, Auto-Loop jalan normal, hasil humanize tidak error.
+  - [ ] **Drift engine/worker masih terbuka:** source-of-truth masih terpisah (`engine/humanizer.js` vs `build_worker.js`/`worker.js`). `check:worker` baru guard dasar (syntax+parity), belum membuktikan parity `getPurposeReadabilityInstruction`/prompt body. Pertimbangkan generate/shared module atau marker test.
+  - [ ] **CI/diff-clean guard:** `build:worker`/`check:worker` ada, tapi belum ada CI atau pre-commit check yang memastikan `worker.js` selalu hasil rebuild dari source.
+  - [ ] **Purpose/readability backend compat:** API/engine masih menerima default purpose/readability secara internal (tidak ada UI). Putuskan apakah mau dihapus total dari API contract atau dipertahankan sebagai default internal.
+  - [ ] **Keamanan config:** `wrangler.toml` masih menyimpan `PESATROUTER_API_KEY` plain text (sudah dicatat sebelumnya).
+  - [ ] **ZeroGPT gap / P1-P4 lama:** tetap open (lihat catatan sesi sebelumnya).
+
 ## 2026-10-15 — Deploy fix Pass 1 styleInstruction + open tasks
 
 - **Status:** DEPLOYED (code fix), DOCS UPDATED
