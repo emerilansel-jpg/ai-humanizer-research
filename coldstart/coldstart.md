@@ -1,5 +1,57 @@
 # Coldstart — AI Humanizer Engine & Research
 
+## 2026-12-09 — Formula upgrade v35: tells.js + stylometry + EXTRA_RULES + Layer A + Mimo (DEPLOYED)
+
+- **Status:** DEPLOYED
+- **Commit:** `a029b6f` — `feat(humanizer): unify tells.js source of truth, stylometry gauge, EXTRA_RULES, Layer A hardening, Mimo primary chain (v35)`
+- **Deploy:** `npx wrangler deploy` OK (wrangler 4.172.1)
+  - https://ai-humanizer.emerilansel.workers.dev
+  - jdpwriter.com/humanizer* + www + /api/humanizer* (zone jdpwriter.com)
+  - Version ID: `334bde87-fdaf-43bc-87c5-3ab9a56482a0`
+  - Bindings confirmed: `MIMO_API_KEY` / `MIMO_URL` / `MIMO_MODEL` + PESATROUTER_*
+
+- **Files touched:**
+  - `engine/tells.js` (NEW, committed — single source of truth: **139 banned / 46 formulas / 43 stylometry / 5 narrative**, `{source, flags}` JSON-serializable)
+  - `build_worker.js` — inlines tells via `JSON.stringify` at build time (`const TELLS_SOURCES = {...}` + compile fns), so worker.js stays dependency-free and pattern drift is structurally impossible (fixes coldstart #25/#28)
+  - `engine/humanizer.js` — wired to tells; `computeStylometry()`; narrative +30/sentence; `EXTRA_RULES` in all 4 Pass 1 modes + `rehumanizeSentence`; Layer A shared consts; Mimo provider chain in `callLLM` (+ new `getMimoCredentials()`/`chatCompletionsUrl()`)
+  - `engine/store.js` + `build_worker.js` VERSION_LOG → **v35**
+  - `engine/test.unit.js` — Tests 7–11 added (new patterns, stylometry, narrative, Layer A, worker parity)
+  - `wrangler.toml` — `MIMO_API_KEY`/`MIMO_URL`/`MIMO_MODEL` vars added
+  - `worker.js` — rebuilt (`node build_worker.js`, 155,333 bytes)
+
+- **Bug fixes found during port:**
+  1. `engine/humanizer.js` `sanitizeInputSuperhumanizer` threw `ReferenceError: t is not defined` (Layer A patch dari sesi sebelumnya membuang `let t = text`) — fixed.
+  2. `LAYER_A_INVISIBLE/SPACES` bawa flag `g` (dipakai replace) sehingga `.test()` stateful → scan `analyzeSentences` kedua pada teks kotor melewatkan hit Layer A — fixed dengan reset `lastIndex = 0` di detector (engine + worker), diregressionkan oleh Test 10.
+  3. Guard `if (!text) return ''` sempat hilang dari engine sanitize — dikembalikan.
+
+- **Mimo setup (task 9) — DONE:**
+  - Endpoint `https://api.xiaomimimo.com/v1` (OpenAI-compat), model `mimo-v2.6-flash`, key di `wrangler.toml [vars]` + env/config engine.
+  - Chain: **Mimo primary → PesatRouter fallback** di engine `callLLM` (https; Mimo tanpa pinned IP, pesat tetap `safeLookup('104.21.80.151')`) dan worker `callLLM` (fetch; `chatCompletionsUrl()` menormalkan base URL).
+  - Engine resolve kredensial Mimo dari `MIMO_API_KEY` env, else zcode `config.json` provider dengan baseURL mengandung `xiaomimimo` (ketemu: `token-plan-sgp.xiaomimimo.com/v1`).
+
+- **Verification (all PASS):**
+  - `node engine/test.unit.js` → **11/11** (Test 1–6 lama + 7–11 baru)
+  - `node benchmark/_parity_check.js` → PARITY ALL OK (engine==builder==worker)
+  - `node benchmark/test_restore_headings.js` → PASS
+  - `npm run check:worker` → PASS (worker present + syntax + parity)
+  - `node engine/test.js` → PASS (live tests skipped sesuai desain)
+  - **Live Mimo smoke:** `POST /v1/chat/completions` → `"OK"`, `usage: {prompt: 12, completion: 12, total: 24}` token
+  - **Live engine callLLM:** OK lewat provider Mimo config (~4.7s; attempt pertama "Empty content", retry sukses — chain bekerja)
+  - **Live production:** `health` OK; `version-log` tampil v35; `analyze-heatmap` mengembalikan reasons baru (`Promotional puffery (Wikipedia)`, `Explicit theme/moral statement (StoryScope)`); `auto-loop-humanize` pada sampel AI 3 kalimat → rewritten, `estimatedAiScore: 0`, `stylometry: 0.096 (low)`, burstiness 6.96
+
+- **Token usage report:**
+  - Eksak (field `usage` Mimo): smoke call = **24 token** (12 prompt + 12 completion).
+  - Live engine test + auto-loop produksi: **tidak di-meter** — worker/engine tidak pernah mencatat objek `usage` yang dikembalikan API. Estimasi kasar untuk auto-loop 75 kata: **~1,5–2,5K token** (Pass 1 ≈ 1,2K prompt + ~110 completion termasuk EXTRA_RULES; Pass 2 ≈ 0,4K; scan detector adalah HTTP biasa, bukan LLM).
+  - Opsional follow-up: log `parsed.usage` per panggilan `callLLM` (atau agregasi di KV) untuk meteran sungguhan.
+
+- **Open tasks / notes:**
+  - [ ] Manual QA end-to-end di https://jdpwriter.com/humanizer UI (badge Stylometry tampil?, auto-loop normal, modal v35).
+  - [ ] `engine/_gen_tells.js` + `engine/_fix_layerA.js` (script one-time) dibiarkan **untracked**, aman dihapus; `graphify-out/` juga untracked.
+  - [ ] Belum ada logging model/usage per callLLM di worker — tambah kalau butuh token meter nyata.
+  - [ ] `wrangler.toml` masih menyimpan API key plain text (task keamanan lama terbuka).
+  - [ ] ZeroGPT gap / P1–P4 lama tetap open.
+  - [ ] Drift guard: Test 11 kini mengunci jumlah tells + marker; pertimbangkan CI/pre-commit `npm run check:worker`.
+
 ## 2026-12-08 — Remove Purpose/Readability UI + drift guards (deployed)
 
 - **Status:** DEPLOYED
