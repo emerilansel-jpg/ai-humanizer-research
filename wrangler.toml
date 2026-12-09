@@ -17,6 +17,9 @@ binding = "DATA"
 id = "35f14bc373494f73b1f045e161ecd8ca"
 
 [vars]
+MIMO_API_KEY = "REDACTED_MIMO_API_KEY"
+MIMO_URL = "https://api.xiaomimimo.com/v1"
+MIMO_MODEL = "mimo-v2.6-flash"
 PESATROUTER_API_KEY = "REDACTED_PESATROUTER_API_KEY"
 PESATROUTER_MODEL = "pesat-lite"
 PESATROUTER_URL = "https://api.pesatrouter.com/v1/chat/completions"
