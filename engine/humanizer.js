@@ -9,6 +9,7 @@ if (typeof dns.setDefaultResultOrder === 'function') {
 }
 const https = require('https');
 const fs = require('fs');
+const tells = require('./tells');
 
 function safeLookup(targetIp) {
   return (hostname, options, callback) => {
@@ -22,14 +23,21 @@ function safeLookup(targetIp) {
   };
 }
 
+// Layer A invisible / near-invisible Unicode set (watermarks-remover mark-classes):
+// zwj_family, bidi controls, tag_chars, variation_selector, private_use,
+// noncharacter, reserved_ignorable. Single source so sanitize/detect agree.
+const LAYER_A_INVISIBLE = /[\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u180B-\u180F\u200B-\u200F\u202A-\u202E\u2060-\u206F\u3164\uFEFF\uFE00-\uFE0F\uE000-\uF8FF\uFDD0-\uFDEF\uFFF0-\uFFF8\uFFFE\uFFFF\uFFA0\uFFF9-\uFFFB\u{E0000}-\u{E0FFF}\u{F0000}-\u{FFFFD}\u{100000}-\u{10FFFD}]/gu;
+// Exotic space homoglyphs normalized to a plain space.
+const LAYER_A_SPACES = /[   -   　]/g;
+
 // Input Pre-sanitization reverse-engineered from Superhumanizer.ai & guillaumemeyer/watermarks-remover (Layer A)
 function sanitizeInputSuperhumanizer(text) {
   if (!text) return '';
   let t = text;
-  // 1. Remove hidden zero-width unicode, tag characters, & Layer A watermarks (full RFC/Unicode 14 set)
-  t = t.replace(/[\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u180B-\u180F\u200B-\u200F\u202A-\u202E\u2060-\u206F\u3164\uFEFF\uFE00-\uFE0F\uFFA0\uFFF9-\uFFFB]|\uDB40[\uDC01-\uDC7F]/gu, '');
-  // 1b. Normalize space homoglyphs (NBSP, Ogham, quad, en/em, figure, thin, hair, narrow, mathematical, ideographic)
-  t = t.replace(/[\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]/g, ' ');
+  // 1. Remove hidden zero-width unicode, tag chars, private-use, noncharacters & Layer A watermarks
+  t = t.replace(LAYER_A_INVISIBLE, '');
+  // 1b. Normalize space homoglyphs
+  t = t.replace(LAYER_A_SPACES, ' ');
   // 2. Transform curly smart quotes to standard quotes
   t = t.replace(/[\u2018\u2019]/g, "'").replace(/[\u201C\u201D]/g, '"');
   // 3. Normalize em-dashes and en-dashes to hyphens or commas
@@ -70,95 +78,13 @@ function replaceSentenceFuzzy(fullText, targetSentence, replacement) {
 }
 
 // Banned AI vocabulary and cliché patterns from Wikipedia / Blader / lakshitha-dev (§12, §13, §15, §18)
-const BANNED_PATTERNS = [
-  { pattern: /\bdelve(?:s|d|ing)?\s+into\b/gi, replace: 'explore' },
-  { pattern: /\ba\s+testament\s+to\b/gi, replace: 'proof of' },
-  { pattern: /\bplays?\s+a\s+(?:pivotal|crucial|vital|key)\s+role(?:\s+in)?\b/gi, replace: 'matters for' },
-  { pattern: /\bfosters?(?:\s+an?\s+|\s+the\s+|\s+)?\b/gi, replace: 'promotes ' },
-  { pattern: /\btapestry\s+of\b/gi, replace: 'mix of' },
-  { pattern: /\bin\s+conclusion,\s*/gi, replace: '' },
-  { pattern: /\bfurthermore,\s*/gi, replace: 'Also, ' },
-  { pattern: /\bmoreover,\s*/gi, replace: 'Plus, ' },
-  { pattern: /\badditionally,\s*/gi, replace: 'Also, ' },
-  { pattern: /\bnotably,\s*/gi, replace: '' },
-  { pattern: /\bseamlessly\b/gi, replace: 'smoothly' },
-  { pattern: /\bunprecedented\b/gi, replace: 'new' },
-  { pattern: /\bstands?\s+as\s+a\s+testament\s+to\b/gi, replace: 'proves' },
-  { pattern: /\bit\s+is\s+worth\s+noting\s+that\s+/gi, replace: '' },
-  { pattern: /\bit\s+is\s+important\s+to\s+note\s+that\s+/gi, replace: '' },
-  { pattern: /\bserves?\s+as\s+a\s+(?:cornerstone|foundation|beacon|catalyst)\s+for\b/gi, replace: 'underpins' },
-  { pattern: /\bmisery\s+of\s+(?:being|nighttime)\s+wakefulness\b/gi, replace: 'frustration of staying awake' },
-  { pattern: /\bthe\s+misery\s+of\b/gi, replace: 'the frustration of' },
-  { pattern: /\bphysical\s+relaxation\b/gi, replace: 'easing physical tension' },
-  { pattern: /\bmental\s+(?:distraction|link|connection)\b/gi, replace: 'focus shift' },
-  { pattern: /\bconditioned\s+link\b/gi, replace: 'mental habit' },
-  { pattern: /\bsignal\s+to\s+your\s+body\b/gi, replace: 'cue for the body' },
-  { pattern: /\bleverage(?:s|d|ing)?\b/gi, replace: 'use' },
-  { pattern: /\brobust\b/gi, replace: 'solid' },
-  { pattern: /\brealm\s+of\b/gi, replace: 'field of' },
-  { pattern: /\bnavigate(?:\s+the)?\b/gi, replace: 'handle' },
-  { pattern: /\bvibrant\b/gi, replace: 'active' },
-  { pattern: /\bshowcase(?:s|d|ing)?\b/gi, replace: 'show' },
-  { pattern: /\bemerged\s+as\b/gi, replace: 'became' },
-  { pattern: /\bat\s+its\s+core,?\s*/gi, replace: 'basically, ' },
-  { pattern: /\bwhen\s+it\s+comes\s+to\b/gi, replace: 'for' },
-  { pattern: /\bevolving\s+landscape\b/gi, replace: 'current trends' },
-  { pattern: /\bfast-paced\s+world\b/gi, replace: 'modern society' },
-  { pattern: /\bcomes\s+with\s+trade-offs\b/gi, replace: 'has drawbacks' },
-  { pattern: /\bwide\s+range\s+of\b/gi, replace: 'many' },
-  { pattern: /\binterplay\s+between\b/gi, replace: 'link between' },
-  { pattern: /\bopen(?:s|ed|ing)?\s+fresh\s+paths\s+for\s+critical\s+inquiry\b/gi, replace: 'help research' },
-  { pattern: /\bspark(?:s|ed|ing)?\s+(?:major|unprecedented)?\s*intellectual\s+breakthroughs\b/gi, replace: 'assist discovery' },
-  { pattern: /\bpaving\s+the\s+way\s+for\b/gi, replace: 'enabling' },
-  { pattern: /\breshaping\s+university\s+campuses\b/gi, replace: 'changing classrooms' },
-  { pattern: /\balgorithms\b/gi, replace: 'software' },
-  { pattern: /\badministrative\s+workflows?\b/gi, replace: 'office records' },
-  { pattern: /\bindividual\s+learners\b/gi, replace: 'each student' },
-  { pattern: /\bpedagogical\s+(?:outcomes?|methodolog(?:y|ies))\b/gi, replace: 'course grades' },
-  { pattern: /\bpedagogical\s+transformation\b/gi, replace: 'changes in teaching' },
-  { pattern: /\bhuman\s+ingenuity\b/gi, replace: 'human effort' },
-  { pattern: /\bcritical\s+inquiry\b/gi, replace: 'research' },
-  { pattern: /\bintellectual\s+breakthroughs\b/gi, replace: 'discoveries' },
-  { pattern: /\bdelve(?:s|d|ing)?\s+into\s+novel\s+paradigms\b/gi, replace: 'explore new methods' },
-  { pattern: /\bcontemporary\s+educational\s+methodology\b/gi, replace: 'classroom teaching' },
-  { pattern: /\bdiverse\s+student\s+cohorts?\b/gi, replace: 'different classes' },
-  { pattern: /\bpedagogical\s+paradigms?\b/gi, replace: 'teaching styles' },
-  { pattern: /\bbalance\s+passing\s+rates\s+across\b/gi, replace: 'improve grades in' },
-  { pattern: /\bcomplex\s+confluence\s+of\b/gi, replace: 'mix of' },
-  { pattern: /\bfundamental\s+tenets?\s+of\b/gi, replace: 'basics of' },
-  { pattern: /\bdigital\s+ecosystem\b/gi, replace: 'network' },
-  { pattern: /\bcyber\s+ecosystem\b/gi, replace: 'network environment' },
-  { pattern: /\bexistential\s+vulnerabilities\b/gi, replace: 'fatal flaws' },
-  { pattern: /\bprofound\s+implications\b/gi, replace: 'deep effects' },
-  { pattern: /\benduring\s+testament\b/gi, replace: 'clear proof' },
-  { pattern: /\bunprecedented\s+promise\b/gi, replace: 'real potential' },
-  { pattern: /\bnuanced\s+understanding\b/gi, replace: 'clear grasp' },
-  { pattern: /\bacross\s+modern\s+economies\b/gi, replace: 'in modern markets' },
-  { pattern: /\bstandard\s+policy\s+levers\b/gi, replace: 'monetary tools' },
-  { pattern: /\bcore\s+policy\s+tools\b/gi, replace: 'key rates' },
-  { pattern: /\bdrain\s+surplus\s+liquidity\b/gi, replace: 'pull cash' },
-  { pattern: /\btransparent\s+public\s+forward\s+guidance\b/gi, replace: 'clear announcements' },
-  { pattern: /\bsovereign\s+debt\s+sustainability\b/gi, replace: 'treasury solvency' },
-  // Patterns integrated from watermarks-remover (score_stylometry.py)
-  { pattern: /\bmultifaceted\s+(?:nature|approach|landscape|aspects?)\b/gi, replace: 'diverse angles' },
-  { pattern: /\bharness(?:ing|ed|es)?\s+the\s+power\s+of\b/gi, replace: 'using' },
-  { pattern: /\bunlock(?:ing|ed|s)?\b/gi, replace: 'open up' },
-  { pattern: /\bunleash(?:ing|ed|es)?\b/gi, replace: 'release' },
-  { pattern: /\bempower(?:ing|ed|s)?\b/gi, replace: 'help' },
-  { pattern: /\bgame[- ]changer(?:s)?\b/gi, replace: 'big shift' },
-  { pattern: /\ba\s+myriad\s+of\b/gi, replace: 'many' },
-  { pattern: /\bparadigm\s+shift\b/gi, replace: 'major shift' },
-  { pattern: /\bholistic\s+(?:approach|view|perspective)\b/gi, replace: 'broad view' },
-  { pattern: /\bnavigat(?:e|ing|es|ed)\s+the\s+(?:complexities|intricacies|nuances)\b/gi, replace: 'handling the challenges' },
-  { pattern: /\bmark(?:s|ing)?\s+an?\s+(?:indelible|pivotal|significant|new)\s+(?:moment|chapter|milestone)\b/gi, replace: 'marking a key step' },
-  { pattern: /\bgame[- ]changer\b/gi, replace: 'breakthrough' }
-];
+const BANNED_PATTERNS = tells.compileBanned(tells.BANNED_PATTERN_SOURCES);
 
 function cleanSentencePunct(text) {
   let cleaned = text;
   // 0. Remove Layer A invisible Unicode watermarks & space homoglyphs (Google SynthID / Steganography)
-  cleaned = cleaned.replace(/[\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u180B-\u180F\u200B-\u200F\u202A-\u202E\u2060-\u206F\u3164\uFEFF\uFE00-\uFE0F\uFFA0\uFFF9-\uFFFB]|\uDB40[\uDC01-\uDC7F]/gu, '');
-  cleaned = cleaned.replace(/[\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]/g, ' ');
+  cleaned = cleaned.replace(LAYER_A_INVISIBLE, '');
+  cleaned = cleaned.replace(LAYER_A_SPACES, ' ');
 
   // 1. Remove all em-dashes and en-dashes (Blader §8, Anthropic / Claude tell)
   cleaned = cleaned.replace(/\s*—\s*/g, ', ');
@@ -306,36 +232,12 @@ function fixSentenceCapitalization(text) {
 }
 
 // Structural and Lexical Tell Signatures (calibrated against Turnitin RoBERTa, ZeroGPT, and Originality.ai)
-const AI_FORMULAS = [
-  { regex: /(?:^|[.!?]\s+)(?:Furthermore|Moreover|Additionally|Consequently|Ultimately|Notably|Importantly|In conclusion|In summary|To summarize),\s+/i, reason: 'Connective adverb opener' },
-  { regex: /,\s+(?:thus\s+|thereby\s+)?(?:allowing|enabling|highlighting|ensuring|illustrating|fostering|facilitating|reflecting|demonstrating|showcasing|underscoring|helping)\b/i, reason: 'Participial -ing tail' },
-  { regex: /\bnot\s+(?:only|just|merely)\s+[^,]+,\s*but\s+(?:also\s+)?/i, reason: 'Not-only-but-also contrast symmetry' },
-  { regex: /\b(?:rather\s+than|instead\s+of)\s+[a-z]+ing\b/i, reason: 'Negative contrast staging' },
-  { regex: /\b(?:serves|stands|acts)\s+as\s+(?:an?\s+)?(?:pivotal|crucial|vital|testament|cornerstone|beacon|reminder|catalyst|basis)\b/i, reason: 'Copula avoidance with hype noun' },
-  { regex: /(?:^|[.!?]\s+)(?:In recent years|With the rapid (?:development|growth|advancement)|In today's (?:fast-paced|digital|interconnected|modern) (?:world|landscape|era)|It is (?:essential|crucial|worth noting|important to note) that)\b/i, reason: 'Formulaic AI opener' },
-  { regex: /—|–/, reason: 'Em-dash signature' },
-  { regex: /\bdelve(?:s|d|ing)?\b/i, reason: 'AI buzzword: delve' },
-  { regex: /\btapestry\b/i, reason: 'AI buzzword: tapestry' },
-  { regex: /\btestament\b/i, reason: 'AI buzzword: testament' },
-  { regex: /\bpivotal\b/i, reason: 'AI buzzword: pivotal' },
-  { regex: /\butiliz(?:e|es|ed|ing)\b/i, reason: 'Pretentious AI verb: utilize' },
-  { regex: /\bthe\s+(?:real\s+)?goal\s+is\b/i, reason: 'Explanatory goal framing' },
-  { regex: /\bonce\s+you\s+(?:combine|pair|integrate|merge)\b/i, reason: 'Predictable conditional pairing' },
-  { regex: /\bmental\s+(?:link|distraction|connection)\b/i, reason: 'Abstract psychological jargon' },
-  { regex: /\bphysical\s+relaxation\b/i, reason: 'Collocational AI pairing' },
-  { regex: /\bmisery\s+of\s+being\b/i, reason: 'Abstract poetic nominalization' },
-  { regex: /\bsignal\s+to\s+your\s+body\b/i, reason: 'Instructional clichéd phrasing' },
-  { regex: /\b(?:nuanced|delicate\s+balance|worth\s+considering|on\s+the\s+other\s+hand)\b/i, reason: 'Claude / Anthropic stylistic hedge' },
-  { regex: /\b(?:ethical\s+implications|holistic\s+view|important\s+to\s+bear\s+in\s+mind)\b/i, reason: 'Claude / Anthropic didactic framing' },
-  { regex: /\b(?:here's\s+a\s+breakdown|at\s+its\s+heart|crucial\s+to\s+understand)\b/i, reason: 'Google Gemini / SynthID formulaic cadence' },
-  { regex: /\bmultifaceted\s+(?:nature|approach|landscape)\b/i, reason: 'AI cliché: multifaceted' },
-  { regex: /\bharness(?:ing|ed|es)?\s+the\s+power\s+of\b/i, reason: 'AI cliché: harness the power of' },
-  { regex: /\bgame[- ]changer(?:s)?\b/i, reason: 'AI cliché: game-changer' },
-  { regex: /\ba\s+myriad\s+of\b/i, reason: 'AI stock phrase: myriad of' },
-  { regex: /\bparadigm\s+shift\b/i, reason: 'AI buzzword: paradigm shift' },
-  { regex: /\bholistic\s+(?:approach|view|perspective)\b/i, reason: 'AI cliché: holistic' },
-  { regex: /\bnavigat(?:e|ing|es|ed)\s+the\s+(?:complexities|intricacies)\b/i, reason: 'AI cliché: navigate complexities' }
-];
+const AI_FORMULAS = tells.compileFormulas(tells.AI_FORMULA_SOURCES);
+// StoryScope (arXiv 2604.03136) narrative-feature tells: explicit theme/moral
+// statements and narrator commentary that survive surface-style editing.
+const NARRATIVE_SIGNALS = tells.compileNarrative(tells.NARRATIVE_SIGNAL_SOURCES);
+// Weighted phrases for the composite stylometry gauge (score_stylometry.py).
+const STYLOMETRY_PHRASES = tells.compileStylometry(tells.STYLOMETRY_PHRASE_SOURCES);
 
 function countSyllables(word) {
   const clean = word.toLowerCase().replace(/[^a-z]/g, '');
@@ -378,7 +280,102 @@ function calculateMetrics(text) {
     humanPercent: sentenceEval.humanPercent,
     mixedPercent: sentenceEval.mixedPercent,
     aiSentenceCount: sentenceEval.aiSentenceCount,
+    stylometry: computeStylometry(text),
     sentenceEval
+  };
+}
+
+// Composite stylometry gauge ported from watermarks-remover score_stylometry.py.
+// Measures lexical + cadence signals (burstiness CV, MATTR, weighted AI-phrase
+// density). Gauge only: not an authorship verdict. Returns score 0..1 (higher =
+// more AI-like) plus the component metrics and matched markers.
+function computeStylometry(text) {
+  const words = (text.toLowerCase().match(/\b[\w'-]+\b/g) || []);
+  const wordCount = words.length;
+  const sentences = (text.match(/[^.!?]+[.!?]+|\n+/g) || [])
+    .map(s => s.trim()).filter(s => s && /[a-z0-9]/i.test(s));
+
+  // Weighted AI-phrase density (per 100 words)
+  let totalWeight = 0;
+  const matched = [];
+  for (const { regex, label, weight } of STYLOMETRY_PHRASES) {
+    const m = text.match(new RegExp(regex.source, regex.flags.includes('g') ? regex.flags : regex.flags + 'g'));
+    if (m && m.length) {
+      totalWeight += m.length * weight;
+      matched.push({ phrase: label, count: m.length, weight });
+    }
+  }
+  const ngramDensity = wordCount > 0 ? totalWeight / (wordCount / 100) : 0;
+
+  // Burstiness coefficient of variation (std/mean of sentence word lengths)
+  const lengths = sentences.map(s => s.split(/\s+/).filter(Boolean).length).filter(n => n > 0);
+  let cv = null;
+  if (lengths.length >= 2) {
+    const mean = lengths.reduce((a, b) => a + b, 0) / lengths.length;
+    const variance = lengths.reduce((acc, l) => acc + Math.pow(l - mean, 2), 0) / (lengths.length - 1);
+    cv = mean > 0 ? Math.sqrt(variance) / mean : 0;
+  }
+
+  // MATTR (moving-average type-token ratio, window 50)
+  const WIN = 50;
+  let mattr;
+  if (wordCount === 0) mattr = 0;
+  else if (wordCount <= WIN) mattr = new Set(words).size / wordCount;
+  else {
+    let total = 0;
+    const freq = new Map();
+    for (let i = 0; i < WIN; i++) freq.set(words[i], (freq.get(words[i]) || 0) + 1);
+    total += freq.size / WIN;
+    for (let i = 1; i <= wordCount - WIN; i++) {
+      const leave = words[i - 1], enter = words[i + WIN - 1];
+      freq.set(leave, freq.get(leave) - 1);
+      if (freq.get(leave) === 0) freq.delete(leave);
+      freq.set(enter, (freq.get(enter) || 0) + 1);
+      total += freq.size / WIN;
+    }
+    mattr = total / (wordCount - WIN + 1);
+  }
+
+  // Composite sub-scores (0..1), matching score_stylometry.py thresholds
+  let burstScore = null;
+  if (cv !== null) {
+    if (cv < 0.25) burstScore = 0.95;
+    else if (cv < 0.35) burstScore = 0.80;
+    else if (cv < 0.45) burstScore = 0.50;
+    else if (cv < 0.55) burstScore = 0.25;
+    else burstScore = 0.05;
+  }
+  let ngramScore;
+  if (ngramDensity >= 2.0) ngramScore = 1.0;
+  else if (ngramDensity >= 1.0) ngramScore = 0.75;
+  else if (ngramDensity >= 0.5) ngramScore = 0.45;
+  else if (ngramDensity > 0) ngramScore = 0.20;
+  else ngramScore = 0.0;
+  const diversityScore = (mattr >= 0.68 && mattr <= 0.76) ? 0.4 : 0.1;
+
+  let raw;
+  if (burstScore === null) raw = ((ngramScore * 0.45) + (diversityScore * 0.10)) / 0.55;
+  else raw = (burstScore * 0.45) + (ngramScore * 0.45) + (diversityScore * 0.10);
+
+  // Small-sample dampening: 0.4 at 30 words → 1.0 at 100 words
+  let dampener = 1.0;
+  if (wordCount < 100) {
+    dampener = wordCount < 30 ? 0.4 : 0.4 + 0.6 * ((wordCount - 30) / 70);
+  }
+  const score = Math.min(1, Math.max(0, raw * dampener));
+
+  let tier = 'uncalibrated';
+  if (wordCount >= 30) tier = score >= 0.65 ? 'high' : (score >= 0.40 ? 'medium' : 'low');
+
+  return {
+    score: Number(score.toFixed(3)),
+    wordCount,
+    sentenceCount: sentences.length,
+    burstinessCv: cv === null ? null : Number(cv.toFixed(3)),
+    lexicalDiversity: Number(mattr.toFixed(3)),
+    ngramDensity: Number(ngramDensity.toFixed(3)),
+    densityTier: tier,
+    matchedMarkers: matched
   };
 }
 
@@ -408,6 +405,13 @@ function analyzeSentences(text) {
       AI_FORMULAS.forEach(({ regex, reason }) => {
         if (regex.test(trimmed)) {
           score += 35;
+          reasons.push(reason);
+        }
+      });
+
+      NARRATIVE_SIGNALS.forEach(({ regex, reason }) => {
+        if (regex.test(trimmed)) {
+          score += 30;
           reasons.push(reason);
         }
       });
@@ -473,8 +477,11 @@ function analyzeSentences(text) {
   const burstiness = Math.sqrt(variance);
 
   // Layer A: Check for invisible / steganographic Unicode & Space Homoglyphs (SynthID / Watermarks)
-  const hasZeroWidth = /[\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u180B-\u180F\u200B-\u200F\u202A-\u202E\u2060-\u206F\u3164\uFEFF\uFE00-\uFE0F\uFFA0\uFFF9-\uFFFB]|\uDB40[\uDC01-\uDC7F]/u.test(text);
-  const hasExoticSpaces = /[\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]/.test(text);
+  // (reset lastIndex: LAYER_A_* carry the g flag for replace, which makes .test stateful)
+  const hasZeroWidth = LAYER_A_INVISIBLE.test(text);
+  LAYER_A_INVISIBLE.lastIndex = 0;
+  const hasExoticSpaces = LAYER_A_SPACES.test(text);
+  LAYER_A_SPACES.lastIndex = 0;
 
   // 1. Google SynthID Detector (Tournament hash lattice, Layer A Unicode, and Gemini cadence)
   let synthIdScore = hasZeroWidth ? 95 : (hasExoticSpaces ? 30 : 0);
@@ -556,7 +563,17 @@ function analyzeSentences(text) {
       name: 'Claude Detector',
       passed: claudeDetScore <= 20,
       score: claudeDetScore <= 20 ? '✓ Clean (' + claudeDetScore + '%)' : '⚠ ' + claudeDetScore + '% AI'
-    }
+    },
+    stylometry: (function () {
+      const st = computeStylometry(text);
+      const pct = Math.round(st.score * 100);
+      return {
+        name: 'Stylometry',
+        passed: st.score < 0.65,
+        score: st.score < 0.65 ? '✓ Clean (' + pct + '%)' : '⚠ ' + pct + '% AI',
+        detail: st
+      };
+    })()
   };
 
   return {
@@ -573,6 +590,7 @@ function analyzeSentences(text) {
     synthIdScore,
     chatgptWmScore,
     claudeDetScore,
+    stylometry: computeStylometry(text),
     detectors
   };
 }
@@ -589,7 +607,7 @@ function checkFidelity(original, rewritten) {
 }
 
 function getCredentials() {
-  const defaultKey = 'sk-pesat-3c2f89bd9a72302375f8e10ef9eba726891a81513f907dfb';
+  const defaultKey = '';
   const defaultURL = 'https://api.pesatrouter.com/v1';
 
   // 1. Check environment variable
@@ -626,11 +644,11 @@ function getCredentials() {
     } catch (e) {}
   }
 
-  // 3. Fallback to default verified key
+  // 3. No hardcoded key fallback.
   return {
     baseURL: defaultURL,
     apiKey: defaultKey,
-    model: 'pesat-pro'
+    model: process.env.PESATROUTER_MODEL || 'pesat-pro'
   };
 }
 
@@ -642,78 +660,136 @@ function textTokens(...parts) {
   return Math.ceil(chars / 4 * 1.15) + 50;
 }
 
+function chatCompletionsUrl(base) {
+  return /\/chat\/completions$/.test(base) ? base : base.replace(/\/+$/, '') + '/chat/completions';
+}
+
+// Mimo (OpenAI-compatible, https://api.xiaomimimo.com/v1) is the primary
+// provider. Env override first, then the local zcode config (xiaomimimo
+// baseURL match). Returns null when no Mimo key is available.
+function getMimoCredentials() {
+  if (process.env.MIMO_API_KEY) {
+    return {
+      baseURL: (process.env.MIMO_URL || 'https://api.xiaomimimo.com/v1').replace(/\/+$/, ''),
+      apiKey: process.env.MIMO_API_KEY,
+      model: process.env.MIMO_MODEL || 'mimo-v2.6-flash'
+    };
+  }
+  const possiblePaths = [
+    'C:/Users/Kusuma/.zcode/v2/config.json',
+    'C:/Users/Noiro/.zcode/v2/config.json'
+  ];
+  for (const cfgPath of possiblePaths) {
+    try {
+      if (fs.existsSync(cfgPath)) {
+        const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+        const providers = cfg.provider || {};
+        for (const k of Object.keys(providers)) {
+          const p = providers[k];
+          if (p?.options?.apiKey && p.options.baseURL && p.options.baseURL.includes('xiaomimimo')) {
+            return {
+              baseURL: p.options.baseURL.replace(/\/+$/, ''),
+              apiKey: p.options.apiKey,
+              model: process.env.MIMO_MODEL || 'mimo-v2.6-flash'
+            };
+          }
+        }
+      }
+    } catch (e) {}
+  }
+  return null;
+}
+
 async function callLLM(systemPrompt, userPrompt, temperature = 0.82, freqPenalty = 0.22) {
+  // Provider chain: Mimo (primary) -> PesatRouter (fallback).
+  const providers = [];
+
+  const mimo = getMimoCredentials();
+  if (mimo && mimo.apiKey) {
+    providers.push({ baseURL: mimo.baseURL, apiKey: mimo.apiKey, models: [mimo.model], pinIp: null });
+  }
+
   const creds = getCredentials();
-  // Prefer pesat-pro for rewrite quality; flash/lite as fallbacks.
-  const envModel = (creds.model || process.env.PESATROUTER_MODEL || '').trim();
-  const defaultModels = ['pesat-pro', 'pesat-flash', 'pesat-lite'];
-  const models = envModel ? [envModel, ...defaultModels.filter(m => m !== envModel)] : defaultModels;
+  if (creds.apiKey) {
+    // Prefer pesat-pro for rewrite quality; flash/lite as fallbacks.
+    const envModel = (creds.model || process.env.PESATROUTER_MODEL || '').trim();
+    const defaultModels = ['pesat-pro', 'pesat-flash', 'pesat-lite'];
+    const models = envModel ? [envModel, ...defaultModels.filter(m => m !== envModel)] : defaultModels;
+    providers.push({ baseURL: creds.baseURL, apiKey: creds.apiKey, models, pinIp: '104.21.80.151' });
+  }
+
+  if (!providers.length) {
+    throw new Error('No LLM API key configured (MIMO_API_KEY / PESATROUTER_API_KEY).');
+  }
+
   let lastErr = null;
 
   for (let attempt = 0; attempt < 2; attempt++) {
-    for (const model of models) {
-      try {
-        const payload = JSON.stringify({
-          model,
-          messages: [
-            { role: 'system', content: systemPrompt },
-            { role: 'user', content: userPrompt }
-          ],
-          temperature,
-          frequency_penalty: freqPenalty,
-          presence_penalty: 0.15,
-          max_tokens: Math.max(
-            700,
-            Math.min(4096, Math.ceil(textTokens(systemPrompt, userPrompt) * 1.5) + 300)
-          )
-        });
+    for (const provider of providers) {
+      for (const model of provider.models) {
+        try {
+          const payload = JSON.stringify({
+            model,
+            messages: [
+              { role: 'system', content: systemPrompt },
+              { role: 'user', content: userPrompt }
+            ],
+            temperature,
+            frequency_penalty: freqPenalty,
+            presence_penalty: 0.15,
+            max_tokens: Math.max(
+              700,
+              Math.min(4096, Math.ceil(textTokens(systemPrompt, userPrompt) * 1.5) + 300)
+            )
+          });
 
-        return await new Promise((resolve, reject) => {
-          const url = new URL(creds.baseURL + '/chat/completions');
-          const req = https.request({
-            hostname: url.hostname,
-            port: url.port || 443,
-            path: url.pathname + url.search,
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'Authorization': 'Bearer ' + creds.apiKey
-            },
-            servername: url.hostname,
-            lookup: safeLookup('104.21.80.151'),
-            timeout: 60000
-          }, (res) => {
-            let data = '';
-            res.on('data', chunk => data += chunk);
-            res.on('end', () => {
-              try {
-                const parsed = JSON.parse(data);
-                let content = parsed.choices?.[0]?.message?.content?.trim() || '';
-                content = content.replace(/^```[a-z]*\n/i, '').replace(/\n```$/, '');
-                if ((content.startsWith('"') && content.endsWith('"')) || (content.startsWith("'") && content.endsWith("'"))) {
-                  content = content.slice(1, -1).trim();
+          return await new Promise((resolve, reject) => {
+            const url = new URL(chatCompletionsUrl(provider.baseURL));
+            const req = https.request({
+              hostname: url.hostname,
+              port: url.port || 443,
+              path: url.pathname + url.search,
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'Authorization': 'Bearer ' + provider.apiKey
+              },
+              servername: url.hostname,
+              ...(provider.pinIp ? { lookup: safeLookup(provider.pinIp) } : {}),
+              timeout: 60000
+            }, (res) => {
+              let data = '';
+              res.on('data', chunk => data += chunk);
+              res.on('end', () => {
+                try {
+                  const parsed = JSON.parse(data);
+                  let content = parsed.choices?.[0]?.message?.content?.trim() || '';
+                  content = content.replace(/^```[a-z]*\n/i, '').replace(/\n```$/, '');
+                  if ((content.startsWith('"') && content.endsWith('"')) || (content.startsWith("'") && content.endsWith("'"))) {
+                    content = content.slice(1, -1).trim();
+                  }
+                  if (content) resolve(content);
+                  else reject(new Error('Empty content from ' + model));
+                } catch (e) {
+                  reject(e);
                 }
-                if (content) resolve(content);
-                else reject(new Error('Empty content from ' + model));
-              } catch (e) {
-                reject(e);
-              }
+              });
             });
-          });
 
-          req.on('error', reject);
-          req.on('timeout', () => {
-            req.destroy();
-            reject(new Error('Timeout on ' + model));
+            req.on('error', reject);
+            req.on('timeout', () => {
+              req.destroy();
+              reject(new Error('Timeout on ' + model));
+            });
+            req.write(payload);
+            req.end();
           });
-          req.write(payload);
-          req.end();
-        });
-      } catch (err) {
-        lastErr = err;
-        console.warn(`[callLLM] model ${model} attempt failed: ${err.message}`);
-        await new Promise(r => setTimeout(r, 200));
-        // try fallback model
+        } catch (err) {
+          lastErr = err;
+          console.warn(`[callLLM] ${provider.baseURL} model ${model} attempt failed: ${err.message}`);
+          await new Promise(r => setTimeout(r, 200));
+          // try next provider/model
+        }
       }
     }
   }
@@ -739,6 +815,20 @@ function getPurposeReadabilityInstruction(purpose = 'general', readability = 'st
   const r = readabilityMap[readability] || readabilityMap.standard;
   return `${p}\n${r}\nApply this purpose/readability guidance without changing facts, meaning, or required formatting.`;
 }
+
+// Shared anti-tell rules appended to every rewrite mode. Distilled from
+// Wikipedia "Signs of AI writing", watermarks-remover score_stylometry.py,
+// and StoryScope (arXiv 2604.03136) narrative features.
+const EXTRA_RULES = `
+ADDITIONAL TELL-SIGN RULES (apply to every passage):
+- NO vague attribution: never write 'experts argue', 'observers note', 'industry reports suggest', 'several sources say', 'some critics argue'.
+- NO promotional puffery: avoid 'nestled', 'renowned for', 'boasts', 'groundbreaking', 'state-of-the-art', 'cutting-edge', 'world-class', 'revolutionary', 'unparalleled', 'breathtaking', 'in the heart of'.
+- NO significance inflation: do not claim something 'underscores its importance', 'marks a pivotal moment', 'stands as an enduring legacy', 'leaves an indelible mark', 'reflects broader trends', or 'sets the stage for'.
+- NO hedging disclaimers: drop 'based on available information', 'it is worth noting that', 'it should be noted that', 'while specific details are limited', 'not widely documented'.
+- NO 'despite its/these challenges ... continues to' template; NO 'the future looks bright' closer; NO 'needless to say'.
+- Prefer plain verbs: 'in order to' → 'to', 'due to the fact that' → 'because', 'dive into' → 'explore', 'leverage/utilize' → 'use'.
+- STORYSCOPE NARRATIVE RULES: never state the theme or moral outright ('the story shows that...', 'ultimately this proves...', 'the point is...'). Do not add narrator commentary ('it is important to understand...', 'we must remember...'). Let concrete events carry the meaning instead of asserting it. Vary sentence openers and structure so paragraphs do not march in a uniform template.
+`;
 
 // Pass 1: High-Speed Mode-Adaptive Neural Reconstruction (Superhumanizer Architecture)
 function runPass1Rewrite(text, mode = 'universal', purpose = 'general', readability = 'standard') {
@@ -889,6 +979,11 @@ ${text}
 Respond ONLY with the rewritten text:`;
   }
 
+  // Inject shared Wikipedia/StoryScope/stylometry rules before the respond marker.
+  userPrompt = userPrompt.replace(
+    'Respond ONLY with the rewritten text:',
+    EXTRA_RULES + '\nRespond ONLY with the rewritten text:'
+  );
   return callLLM(systemPrompt, userPrompt, 0.78, 0.18);
 }
 
@@ -929,7 +1024,7 @@ RULES:
 - NO connective openers ('Furthermore,', 'Moreover,', 'Additionally,').
 - NO 'not only X, but also Y' or 'rather than X, Y' or ', while X does Y'.
 - NO em-dashes (—).
-- Do NOT repeat the context before or after.`;
+- Do NOT repeat the context before or after.` + EXTRA_RULES;
 
   return callLLM(systemPrompt, userPrompt, 0.82, 0.20);
 }
@@ -1400,6 +1495,7 @@ module.exports = {
   postSanitize: cleanFormattingOnly,
   calculateMetrics,
   analyzeSentences,
+  computeStylometry,
   checkFidelity,
   countSyllables,
   buildHumanizerPrompt: (text) => text,

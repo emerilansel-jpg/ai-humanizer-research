@@ -8,9 +8,12 @@ const {
   checkFidelity,
   countSyllables,
   analyzeSentences,
+  computeStylometry,
+  sanitizeInputSuperhumanizer,
   validateFormat,
   getPurposeReadabilityInstruction
 } = require('./humanizer.js');
+const tells = require('./tells');
 
 function test(name, fn) {
   const r = fn();
@@ -75,6 +78,94 @@ function test(name, fn) {
       assert(/function getPurposeReadabilityInstruction\(/.test(src), `${rel} must define getPurposeReadabilityInstruction`);
       assert(/const\s+styleInstruction\s*=\s*getPurposeReadabilityInstruction\(/.test(src), `${rel} must define styleInstruction before prompt use`);
     }
+  });
+
+  await test('Test 7: New Wikipedia/stylometry patterns are mechanically cleaned', () => {
+    const sample = `The nestled village is renowned for its groundbreaking research. Needless to say, we used tools in order to win due to the fact that speed matters. I hope this helps you find valuable insights in connection with the data. Let us dive in today.`;
+    const { cleaned, replacementCount } = mechanicalClean(sample);
+    assert(replacementCount >= 5, `should replace >= 5 new AI clichés (got ${replacementCount})`);
+    for (const tell of ['nestled', 'renowned for', 'groundbreaking', 'needless to say', 'valuable insights']) {
+      assert(!cleaned.toLowerCase().includes(tell), `"${tell}" must be removed`);
+    }
+    // tells.js single source of truth counts (coldstart 2026-12-09)
+    assert(tells.BANNED_PATTERN_SOURCES.length === 139, 'banned count must stay 139');
+    assert(tells.AI_FORMULA_SOURCES.length === 46, 'formula count must stay 46');
+    assert(tells.STYLOMETRY_PHRASE_SOURCES.length === 43, 'stylometry count must stay 43');
+    assert(tells.NARRATIVE_SIGNAL_SOURCES.length === 5, 'narrative count must stay 5');
+  });
+
+  await test('Test 8: computeStylometry separates AI vs human cadence', () => {
+    const aiSample = `In today's fast-paced digital landscape, artificial intelligence plays a pivotal role in modern industries. Furthermore, the technology fosters unprecedented innovation across multiple sectors. It is worth noting that this rapid evolution stands as a testament to human ingenuity. Moreover, researchers delve into novel architectures to seamlessly optimize performance. In conclusion, adoption surged by 42% in 2025.`;
+    const humanSample = `Still awake after 20 minutes? Get up. Go do something boring under dim light until you feel drowsy again. The lamp hums. Outside, a dog barks twice and settles. I stopped counting somewhere around the third lap of the kitchen.`;
+    const stAi = computeStylometry(aiSample);
+    const stHuman = computeStylometry(humanSample);
+    assert(typeof stAi.score === 'number' && stAi.score >= 0 && stAi.score <= 1, 'score in 0..1');
+    assert(stAi.score > stHuman.score, `AI (${stAi.score}) must score above human (${stHuman.score})`);
+    assert(stAi.matchedMarkers.length > 0, 'AI sample must match weighted markers');
+    assert(['low', 'medium', 'high', 'uncalibrated'].includes(stAi.densityTier), 'valid density tier');
+    assert(stAi.ngramDensity > stHuman.ngramDensity, 'AI ngram density must be higher');
+    // wired into metrics + detectors
+    const metrics = calculateMetrics(aiSample);
+    assert(metrics.stylometry && typeof metrics.stylometry.score === 'number', 'calculateMetrics.stylometry present');
+    const ev = analyzeSentences(aiSample);
+    assert(ev.detectors.stylometry && ev.detectors.stylometry.name === 'Stylometry', 'detectors.stylometry badge present');
+    assert(typeof ev.stylometry.score === 'number', 'evaluation.stylometry present');
+  });
+
+  await test('Test 9: StoryScope narrative signals flag theme/moral statements', () => {
+    const narr = `The story shows that hard work always pays off in the end. Tom fixed the fence on Tuesday.`;
+    const ev = analyzeSentences(narr);
+    const flagged = ev.sentences.filter(s => s.reasons.some(r => /StoryScope|theme|moral|narrator|depth/i.test(r)));
+    assert(flagged.length >= 1, 'at least one sentence must carry a StoryScope narrative reason');
+    assert(flagged[0].score >= 30, 'narrative signal must add >= 30 score');
+  });
+
+  await test('Test 10: Layer A hardening strips private-use/noncharacter/plane-14 chars', () => {
+    const dirty = [
+      'hello', String.fromCodePoint(0xE000),   // private use
+      'world', String.fromCodePoint(0xFDD0),   // noncharacter
+      'foo',   String.fromCodePoint(0xE0001),  // plane 14 (tag)
+      'bar',   String.fromCodePoint(0x10FFFD), // plane 16 private use
+      ' baz',  String.fromCodePoint(0xA0),     // NBSP
+      'qux'
+    ].join('');
+    const clean = sanitizeInputSuperhumanizer(dirty);
+    for (const cp of [0xE000, 0xFDD0, 0xE0001, 0x10FFFD]) {
+      assert(!clean.includes(String.fromCodePoint(cp)), `U+${cp.toString(16)} must be stripped`);
+    }
+    assert(clean === 'helloworldfoobar baz qux', 'visible text preserved, NBSP normalized: got ' + JSON.stringify(clean));
+
+    // detector must fire, and repeatedly (regression: g-flag .test statefulness)
+    const probe = 'Invisible' + String.fromCodePoint(0xE000) + ' marker here.';
+    const ev1 = analyzeSentences(probe);
+    const ev2 = analyzeSentences(probe);
+    assert(ev1.detectors.synthid.passed === false, 'first scan must flag Layer A invisible chars');
+    assert(ev2.detectors.synthid.passed === false, 'second scan must still flag (lastIndex reset)');
+  });
+
+  await test('Test 11: worker build parity — tells/EXTRA_RULES/Mimo/stylometry inlined', () => {
+    const root = path.join(__dirname, '..');
+    const bw = fs.readFileSync(path.join(root, 'build_worker.js'), 'utf8');
+    const wk = fs.readFileSync(path.join(root, 'worker.js'), 'utf8');
+    for (const [name, src] of [['build_worker.js', bw], ['worker.js', wk]]) {
+      assert(src.includes('TELLS_SOURCES'), `${name} must inline TELLS_SOURCES`);
+      assert(src.includes('ADDITIONAL TELL-SIGN RULES'), `${name} must contain EXTRA_RULES text`);
+      assert(src.includes('MIMO_API_KEY'), `${name} must have Mimo provider chain`);
+      assert(src.includes('mimo-v2.6-flash'), `${name} must default mimo-v2.6-flash`);
+      assert(src.includes('computeStylometry'), `${name} must have computeStylometry`);
+      assert(src.includes('NARRATIVE_SIGNALS'), `${name} must have NARRATIVE_SIGNALS`);
+      assert(/version: 'v35'/.test(src), `${name} must carry VERSION_LOG v35`);
+    }
+    assert(/userPrompt = userPrompt\.replace\(/.test(bw), 'build_worker must inject EXTRA_RULES into Pass 1 prompts');
+    assert(/\+ EXTRA_RULES;/.test(bw), 'build_worker must append EXTRA_RULES to rehumanizeSentence');
+    // compiled worker counts must equal tells source counts (no drift)
+    const m = wk.match(/const TELLS_SOURCES = (\{[\s\S]*?\});/);
+    assert(m, 'worker.js must expose TELLS_SOURCES assignment');
+    const data = JSON.parse(m[1]);
+    assert(data.banned.length === tells.BANNED_PATTERN_SOURCES.length, 'worker banned count matches tells');
+    assert(data.formulas.length === tells.AI_FORMULA_SOURCES.length, 'worker formula count matches tells');
+    assert(data.stylometry.length === tells.STYLOMETRY_PHRASE_SOURCES.length, 'worker stylometry count matches tells');
+    assert(data.narrative.length === tells.NARRATIVE_SIGNAL_SOURCES.length, 'worker narrative count matches tells');
   });
 
   console.log('\nALL DETERMINISTIC UNIT TESTS PASSED.');
