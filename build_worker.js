@@ -701,6 +701,7 @@ ADDITIONAL TELL-SIGN RULES (apply to every passage):
 - STORYSCOPE NARRATIVE RULES: never state the theme or moral outright ('the story shows that...', 'ultimately this proves...', 'the point is...'). Do not add narrator commentary ('it is important to understand...', 'we must remember...'). Let concrete events carry the meaning instead of asserting it. Vary sentence openers and structure so paragraphs do not march in a uniform template.
 - READABILITY: AIM FOR AN 8TH-GRADE READING LEVEL (Gunning Fog near 8). Use everyday words a 13-14 year old knows. Keep the technical terms the source uses, but explain them in plain words. One idea per sentence, active voice, natural contractions (don't, it's, can't). Keep mean sentence length near 12-15 words, and prefer a plain one- or two-syllable word whenever it carries the same meaning.
 - READABLE SHAPE (paragraphs and lists): keep the input's structure. Preserve the blank lines between paragraphs and keep each paragraph to 2-4 sentences carrying one idea each; never merge everything into one wall of text. Keep headings, bullet points, and numbered lists line by line with their markers exactly as the input has them. Do not flatten a list into prose, and do not turn prose into a list.
+- KEEP THE PROOF: copy every number, unit, range, and spec exactly as the source writes it (for example 0.5 C, 415 BCE, 20 minutes, +/- 2%) - never round it, drop it, or replace it with a vague word. Keep each mechanism linked to its result: when the source says what causes what, keep both halves instead of collapsing the claim into an adjective. These specifics are what a careful reader checks, so they survive every simplification.
 \`;
 
 async function runPass1Rewrite(text, mode = 'universal', env = {}, purpose = 'general', readability = 'standard') {
@@ -1320,7 +1321,8 @@ const VERSION_LOG = [
   { version: 'v33', date: '2024-03-05', note: 'Account system: register/login, credits meter, coupon redemption, bug-report intake, email capture' },
   { version: 'v34', date: '2024-03-10', note: 'KV-backed persistence (Cloudflare KV binding DATA), session cookie auth, free credit grant on register' },
   { version: 'v35', date: '2026-12-09', note: 'Unified tells.js (139 banned / 46 formulas / 43 stylometry / 5 narrative), composite stylometry gauge, shared EXTRA_RULES in all rewrite modes, Layer A hardening (private-use/noncharacter/planes 14-16), Mimo primary model chain' },
-  { version: 'v36', date: '2026-12-10', note: '8th-grade readability target (Gunning Fog ~8) + readable shape rules (short paragraphs, lists/headings preserved) in EXTRA_RULES and all Pass 1/Pass 2 prompts; standard readability now maps to 8th Grade' }
+  { version: 'v36', date: '2026-12-10', note: '8th-grade readability target (Gunning Fog ~8) + readable shape rules (short paragraphs, lists/headings preserved) in EXTRA_RULES and all Pass 1/Pass 2 prompts; standard readability now maps to 8th Grade' },
+  { version: 'v37', date: '2026-12-10', note: 'KEEP THE PROOF rule: numbers/units/specs and mechanism-to-result links preserved verbatim through rewrites (AEO/GEO content), in EXTRA_RULES shared by all modes + sentence rewriter' }
 ];
 const COUPONS = { 'AIHUMAN-FREE100': { credits: 100, label: 'Free 100 credits' } };
 const RUN_COST = 10;
