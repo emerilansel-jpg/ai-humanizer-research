@@ -1,5 +1,39 @@
 # Coldstart — AI Humanizer Engine & Research
 
+## 2026-12-10 — v37: KEEP THE PROOF (AEO/GEO facts survive rewrite) (DEPLOYED)
+
+- **Status:** DEPLOYED
+- **Commit:** `feat(humanizer): preserve numbers and mechanism-result links for AEO/GEO content (v37)`
+- **Deploy:** `npx wrangler deploy` OK (wrangler 4.172.1)
+  - Version ID: `cd38f2f1-4dad-4f56-a76a-9f68414e43b1`
+  - routes unchanged (jdpwriter.com/humanizer* + www + /api/humanizer*)
+
+- **User context:** can the humanizer skill be applied to AEO/GEO content (Steve Toth claims-audit material: Attribute→Mechanism→Outcome chains, specs as ranking currency) while still bypassing AI detectors? Answer: yes, with one improvement — the 8th-grade simplification from v36 could flatten proof, so add a proof-preservation rule. (User framing: "improve", not "fix".)
+
+- **What changed:**
+  - `EXTRA_RULES` (engine + build_worker, shared by ALL Pass 1 modes + `rehumanizeSentence`) gained **KEEP THE PROOF**:
+    - copy every number/unit/range/spec exactly (never round, drop, or vague-ify);
+    - keep each mechanism linked to its result (don't collapse "X causes Y" into an adjective);
+    - rationale line: specifics are what a careful reader checks, so they survive simplification.
+  - VERSION_LOG → **v37** (engine/store.js + build_worker.js).
+  - New Test 13: `KEEP THE PROOF` / `never round it, drop it` / mechanism-link markers present in engine + build_worker + worker.js, and located inside EXTRA_RULES (not a single mode). Test 11 version assert → v37.
+
+- **Why this serves both goals:** concrete numbers + mechanism chains are exactly what AI retrieval engines (ChatGPT/Perplexity/AI Mode) quote for GEO *and* what sequence detectors read as human concrete-realism — so GEO value and bypass point the same direction.
+
+- **Verification (all PASS):**
+  - `node engine/test.unit.js` → **13/13** (Test 13 new)
+  - parity / restore-headings / `check:worker` → PASS
+  - **Live controlled test** (`benchmark/_v37_geo_proof_check.js`, balance mode; dual-boiler ±0.5°C + 8-step claims-audit list): **14/14 checks PASS** — Fog 17 → 11.7, local AI score 0, stylometry <0.3, `±0.5°C` verbatim, `3°C` drift kept, all 8 bullets kept, PDF/JavaScript facts kept, mechanism→result links intact, heading/paragraphs kept, no em-dash/connective openers. (First Mimo attempt "Empty content", retry OK.)
+  - **Live production:** `health` OK; `version-log` = v37; auto-loop sample → Fog 6.3, AI score 0, stylometry 0.061, heading kept.
+
+- **Honest residual risk:** one production smoke used a sloppy self-drafted sample (contained drafting junk "415 BCE-style consistency? no -") and showed number drift (`1.2L hopper` → `2L`, `40mm` dropped, ±5% lost when the LLM merged the facts sentence into the heading line and `restoreHeadings` replaced it). Prompt rule reduces but cannot guarantee; `checkFidelity` still returns `numbersPreserved` in the API response.
+  - [ ] **Follow-up idea:** auto-loop guard — when `fidelity.numbersPreserved === false`, run one targeted repair (or surface a loud UI warning). Not implemented (scope: single improvement this round).
+  - [ ] Sample hygiene: smoke inputs must be clean; heading-merge + restoreHeadings can swallow a sentence that wears a `##` prefix (pre-existing dynamic).
+
+- **Portable skill updated:** `humanizer` SKILL.md → **v3.2.0**, new `### Facts and proof` section (exact figures, mechanism→result links, "a rewrite that loses a figure is an error") so GEO-safe rewriting travels to other projects.
+
+- **Files touched:** `engine/humanizer.js`, `build_worker.js`, `worker.js` (rebuilt 157,549 bytes), `engine/store.js`, `engine/test.unit.js`, `benchmark/_v37_geo_proof_check.js` (NEW), `coldstart/coldstart.md`
+
 ## 2026-12-10 — v36: 8th-grade readability + readable-shape format rules (DEPLOYED)
 
 - **Status:** DEPLOYED
