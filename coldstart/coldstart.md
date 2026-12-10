@@ -1,5 +1,34 @@
 # Coldstart — AI Humanizer Engine & Research
 
+## 2026-12-10 — v38: Number guard — repair restores source figures, never fabricates (DEPLOYED)
+
+- **Status:** DEPLOYED
+- **Commit:** `feat(humanizer): number guard restores source figures and rejects fabrication (v38)`
+- **Deploy:** `npx wrangler deploy` OK — Version ID: `b3ea5769-0494-4d95-bcf7-a27d7bae0ba8`
+
+- **User constraint (strict):** the guard may only restore numbers that exist in the source/outline. If a figure is not in the input, it must NEVER be injected — that would be fabrication.
+
+- **What changed:**
+  - **`assessNumberRepair(original, pre, post)`** (pure, unit-testable): accepts a repair candidate ONLY if (1) it restores ≥1 missing source figure with strict progress, (2) loses no figure the rewrite already had, (3) invents no figure outside `source ∪ pre-existing-rewrite set`. Any violation → rejected, text unchanged.
+  - **`repairMissingNumbers(original, rewritten, env)`**: single targeted LLM pass (temp 0.2) prompted with `MISSING NUMBERS (from the original only)` — the list itself is derived from the source via `checkFidelity`, so fabrication is blocked at input AND verified at output.
+  - **autoLoop wiring** (engine + builder): after the closed-loop fix, if `numbersPreserved === false` → `report('repair')` phase → one repair attempt → apply only if `assessNumberRepair` approves. Response now includes `numberRepair: {attempted, applied, restored, remaining}`; `fidelity` is recomputed on the FINAL text (was stale vs heading-restore).
+  - **`checkFidelity` extractor fixed (bug found during this work):** old regex `\b\d+(?:\.\d+)?%?\b` could NOT see figures glued to units — `40mm` was never tracked, `1.2L` truncated to `1`, `5%` to `5`. This is why the v37 `40mm` loss went undetected. New regex `/\d+(?:\.\d+)?/g` (no `\b`, no `%` suffix) tracks all three correctly. Applied in `checkFidelity` + `assessNumberRepair`, engine + builder.
+  - **UI (`engine/index.html`, embedded into worker at build):** `fidelityWarn` amber banner under the output — "⚠ Missing from your original: … — review the output before publishing" whenever `fidelity.numbersPreserved === false` (shows partial-restores too); new progress phase label `repair: 'Restoring missing figures...'`.
+  - VERSION_LOG → **v38**.
+
+- **Verification (all PASS):**
+  - `node engine/test.unit.js` → **14/14**. Test 14 (new, deterministic, no LLM): clean restore accepted; fabricated `99/100` rejected; losing an existing `5` rejected; no-progress rejected; partial strict-improvement accepted with remaining gaps reported; guard markers in engine/build_worker/worker; UI warning + phase label present in index.html and compiled worker.
+  - parity / restore-headings / `check:worker` → PASS.
+  - **Live repair test** (`benchmark/_v38_number_repair_check.js`): skip-path OK (nothing missing → no LLM call); degraded text missing 5 figures → **repair applied, all 5 restored (`5, 20, 40, 1.2, 60`), zero numbers outside source, exact forms `+/- 5%` / `40mm` / `1.2L` verbatim**. Note: Mimo frequently returns "Empty content" on first attempt (known pattern); one run produced a junk candidate and the guard **correctly rejected it** (text untouched) — rejection path proven live too.
+  - **Live production:** health OK, `version-log` v38; auto-loop numbers sample → all figures kept on first pass (`+/- 5%`, `20%`, `40mm`, `1.2L`, `60`), `fidelity.numbersPreserved: true`, `numberRepair: {attempted: false}`, Fog 5.8, AI score 0.
+
+- **Files touched:** `engine/humanizer.js`, `build_worker.js`, `worker.js` (rebuilt 163,698 bytes), `engine/store.js`, `engine/index.html`, `engine/test.unit.js`, `benchmark/_v38_number_repair_check.js` (NEW), `coldstart/coldstart.md`
+
+- **Notes / open:**
+  - Repair costs one extra LLM call ONLY when figures were actually lost (rare path).
+  - Word→digit rewrites (source "eight" → output "8") still count as an unexpected number in `assessNumberRepair` if introduced mid-repair; pre-existing ones from Pass 1 are tolerated via the pre-existing set.
+  - Old limitation kept: `1,000` splits into `1` + `000` (both old and new regex) — comma-grouped figures are compared in parts.
+
 ## 2026-12-10 — v37: KEEP THE PROOF (AEO/GEO facts survive rewrite) (DEPLOYED)
 
 - **Status:** DEPLOYED
