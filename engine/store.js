@@ -116,7 +116,8 @@ const VERSION_LOG = [
   { version: 'v32', date: '2024-03-01', note: 'Parallel chunk rewrite (bounded concurrency), sync closed-loop thresholds 20/20/20' },
   { version: 'v33', date: '2024-03-05', note: 'Account system: register/login, credits meter, coupon redemption, bug-report intake, email capture' },
   { version: 'v34', date: '2024-03-10', note: 'KV-backed persistence (Cloudflare KV binding DATA), session cookie auth, free credit grant on register' },
-  { version: 'v35', date: '2026-12-09', note: 'Unified tells.js (139 banned / 46 formulas / 43 stylometry / 5 narrative), composite stylometry gauge, shared EXTRA_RULES in all rewrite modes, Layer A hardening (private-use/noncharacter/planes 14-16), Mimo primary model chain' }
+  { version: 'v35', date: '2026-12-09', note: 'Unified tells.js (139 banned / 46 formulas / 43 stylometry / 5 narrative), composite stylometry gauge, shared EXTRA_RULES in all rewrite modes, Layer A hardening (private-use/noncharacter/planes 14-16), Mimo primary model chain' },
+  { version: 'v36', date: '2026-12-10', note: '8th-grade readability target (Gunning Fog ~8) + readable shape rules (short paragraphs, lists/headings preserved) in EXTRA_RULES and all Pass 1/Pass 2 prompts; standard readability now maps to 8th Grade' }
 ];
 
 // Single starter coupon; extend to a KV-backed table when more are needed.

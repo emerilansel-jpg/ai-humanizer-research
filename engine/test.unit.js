@@ -154,7 +154,7 @@ function test(name, fn) {
       assert(src.includes('mimo-v2.6-flash'), `${name} must default mimo-v2.6-flash`);
       assert(src.includes('computeStylometry'), `${name} must have computeStylometry`);
       assert(src.includes('NARRATIVE_SIGNALS'), `${name} must have NARRATIVE_SIGNALS`);
-      assert(/version: 'v35'/.test(src), `${name} must carry VERSION_LOG v35`);
+      assert(/version: 'v36'/.test(src), `${name} must carry VERSION_LOG v36`);
     }
     assert(/userPrompt = userPrompt\.replace\(/.test(bw), 'build_worker must inject EXTRA_RULES into Pass 1 prompts');
     assert(/\+ EXTRA_RULES;/.test(bw), 'build_worker must append EXTRA_RULES to rehumanizeSentence');
@@ -166,6 +166,33 @@ function test(name, fn) {
     assert(data.formulas.length === tells.AI_FORMULA_SOURCES.length, 'worker formula count matches tells');
     assert(data.stylometry.length === tells.STYLOMETRY_PHRASE_SOURCES.length, 'worker stylometry count matches tells');
     assert(data.narrative.length === tells.NARRATIVE_SIGNAL_SOURCES.length, 'worker narrative count matches tells');
+  });
+
+  await test('Test 12: 8th-grade readability + readable-shape rules in all artifacts (v36)', () => {
+    // Default readability instruction must target 8th grade (user feedback 2026-12-10)
+    const s = getPurposeReadabilityInstruction('general', 'standard');
+    assert(/8th Grade/i.test(s), 'standard readability must target 8th Grade');
+    assert(/Gunning Fog/i.test(s), 'readability must state the Gunning Fog target');
+    const sExplicit = getPurposeReadabilityInstruction('general', 'eighth_grade');
+    assert(/8th Grade/i.test(sExplicit), 'explicit eighth_grade key must resolve');
+    assert(/High School/i.test(getPurposeReadabilityInstruction('general', 'high_school')), 'high_school opt-in must remain');
+
+    // The two shared rules must exist in every shipped artifact (engine source,
+    // builder source, and the compiled worker) so edge and local cannot drift.
+    const root = path.join(__dirname, '..');
+    for (const rel of ['engine/humanizer.js', 'build_worker.js', 'worker.js']) {
+      const src = fs.readFileSync(path.join(root, rel), 'utf8');
+      assert(src.includes('8TH-GRADE READING LEVEL'), `${rel} must carry the 8th-grade readability rule`);
+      assert(src.includes('READABLE SHAPE'), `${rel} must carry the readable-shape rule`);
+      assert(src.includes('Do not flatten a list into prose'), `${rel} must forbid flattening lists`);
+      assert(src.includes('8th-grade reading level'), `${rel} must state the level in rewrite prompts`);
+    }
+
+    // Rules must be injected into the live paths: Pass 1 (all modes) and the
+    // targeted sentence rewriter both append EXTRA_RULES.
+    const bw = fs.readFileSync(path.join(root, 'build_worker.js'), 'utf8');
+    assert(/userPrompt = userPrompt\.replace\(/.test(bw), 'Pass 1 must inject EXTRA_RULES');
+    assert(/\+ EXTRA_RULES;/.test(bw), 'rehumanizeSentence must append EXTRA_RULES');
   });
 
   console.log('\nALL DETERMINISTIC UNIT TESTS PASSED.');

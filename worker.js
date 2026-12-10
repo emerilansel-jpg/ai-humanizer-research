@@ -662,7 +662,8 @@ function getPurposeReadabilityInstruction(purpose = 'general', readability = 'st
     friendly: 'Purpose: Friendly writing. Sound warm, approachable, and conversational without becoming sloppy.'
   };
   const readabilityMap = {
-    standard: 'Readability: Standard. Use plain, natural language and balanced sentence complexity.',
+    eighth_grade: 'Readability: 8th Grade. Aim for a Gunning Fog reading level near 8: everyday words, one idea per sentence, mostly 5-15 word sentences.',
+    standard: 'Readability: 8th Grade (default target). Aim for a Gunning Fog reading level near 8: everyday words, one idea per sentence, mostly 5-15 word sentences.',
     high_school: 'Readability: High School. Prefer straightforward wording, shorter clauses, and clear explanations.',
     university: 'Readability: University. Allow more nuanced phrasing and controlled complexity while remaining clear.'
   };
@@ -685,6 +686,8 @@ ADDITIONAL TELL-SIGN RULES (apply to every passage):
 - NO 'despite its/these challenges ... continues to' template; NO 'the future looks bright' closer; NO 'needless to say'.
 - Prefer plain verbs: 'in order to' -> 'to', 'due to the fact that' -> 'because', 'dive into' -> 'explore', 'leverage/utilize' -> 'use'.
 - STORYSCOPE NARRATIVE RULES: never state the theme or moral outright ('the story shows that...', 'ultimately this proves...', 'the point is...'). Do not add narrator commentary ('it is important to understand...', 'we must remember...'). Let concrete events carry the meaning instead of asserting it. Vary sentence openers and structure so paragraphs do not march in a uniform template.
+- READABILITY: AIM FOR AN 8TH-GRADE READING LEVEL (Gunning Fog near 8). Use everyday words a 13-14 year old knows. Keep the technical terms the source uses, but explain them in plain words. One idea per sentence, active voice, natural contractions (don't, it's, can't). Keep mean sentence length near 12-15 words, and prefer a plain one- or two-syllable word whenever it carries the same meaning.
+- READABLE SHAPE (paragraphs and lists): keep the input's structure. Preserve the blank lines between paragraphs and keep each paragraph to 2-4 sentences carrying one idea each; never merge everything into one wall of text. Keep headings, bullet points, and numbered lists line by line with their markers exactly as the input has them. Do not flatten a list into prose, and do not turn prose into a list.
 `;
 
 async function runPass1Rewrite(text, mode = 'universal', env = {}, purpose = 'general', readability = 'standard') {
@@ -716,7 +719,7 @@ CORE BALANCED RULES (OPTIMIZED FOR ALL DETECTORS):
    - Do NOT use repetitive templates like "Actors use X to Y". State events directly.
    - Neutralize ChatGPT green-list clustering: avoid predictable transitions and AI cliché pairings.
 3. CONVERSATIONAL & SCHOLARLY BALANCE (BEATS TURNITIN & CLAUDE DETECTOR):
-   - Clean, educated, objective voice (High School - University level; not thesaurus stuffing, not crude slang).
+   - Clean, educated, objective voice at an 8th-grade reading level (plain and clear; not thesaurus stuffing, not crude slang).
    - Use natural prepositional openers ('In practice,', 'On the hardware side,', 'Across departments,') and organic pivots ('Still,', 'Even so,').
    - Remove Anthropic/Claude hallmarks: NO excessive ethical caveats, NO "it's important to remember", NO "on one hand / on the other hand", NO didactic lecture framing.
 4. ABSOLUTE BANS ACROSS ALL DETECTORS:
@@ -852,6 +855,8 @@ async function runPass2Polish(draft, numParagraphs, env) {
 - Remove any remaining em-dashes (—), participial -ing riders, or connective openers (Furthermore, Moreover, Additionally).
 - Remove any moralizing concluding summary sentence. Stop cleanly on the final concrete instruction.
 - Preserve the exact ${numParagraphs} paragraph(s) separated by a blank line.
+- Write at an 8th-grade reading level: everyday words, one idea per sentence, mean sentence length near 12-15 words.
+- Keep headings, bullet points, and numbered lists exactly as in the draft; do not flatten a list into prose or turn prose into a list.
 
 Draft:
 ${draft}
@@ -1301,7 +1306,8 @@ const VERSION_LOG = [
   { version: 'v32', date: '2024-03-01', note: 'Parallel chunk rewrite (bounded concurrency), sync closed-loop thresholds 20/20/20' },
   { version: 'v33', date: '2024-03-05', note: 'Account system: register/login, credits meter, coupon redemption, bug-report intake, email capture' },
   { version: 'v34', date: '2024-03-10', note: 'KV-backed persistence (Cloudflare KV binding DATA), session cookie auth, free credit grant on register' },
-  { version: 'v35', date: '2026-12-09', note: 'Unified tells.js (139 banned / 46 formulas / 43 stylometry / 5 narrative), composite stylometry gauge, shared EXTRA_RULES in all rewrite modes, Layer A hardening (private-use/noncharacter/planes 14-16), Mimo primary model chain' }
+  { version: 'v35', date: '2026-12-09', note: 'Unified tells.js (139 banned / 46 formulas / 43 stylometry / 5 narrative), composite stylometry gauge, shared EXTRA_RULES in all rewrite modes, Layer A hardening (private-use/noncharacter/planes 14-16), Mimo primary model chain' },
+  { version: 'v36', date: '2026-12-10', note: '8th-grade readability target (Gunning Fog ~8) + readable shape rules (short paragraphs, lists/headings preserved) in EXTRA_RULES and all Pass 1/Pass 2 prompts; standard readability now maps to 8th Grade' }
 ];
 const COUPONS = { 'AIHUMAN-FREE100': { credits: 100, label: 'Free 100 credits' } };
 const RUN_COST = 10;
