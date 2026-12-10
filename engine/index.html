@@ -275,6 +275,9 @@
       <!-- Tab 1: Clean Text View (Editable & Copyable with Preserved Paragraphs) -->
       <textarea id="outputText" placeholder="Humanized text with preserved paragraph breaks will appear here..."></textarea>
 
+      <!-- Number guard: source figures missing from the output — never publish blind -->
+      <div id="fidelityWarn" style="display:none; margin-top:6px; padding:8px 10px; border:1px solid #e0a100; background:rgba(224,161,0,0.10); color:#e0a100; border-radius:8px; font-size:0.8rem; font-weight:600;"></div>
+
       <!-- Tab 2: Diagnostic Heatmap View (Grouped by Paragraphs) -->
       <div class="output-box" id="heatmapBox" style="display: none;">
         <span style="color: var(--muted);">Click "Auto-Loop Humanize" or "Scan Original" to view sentence-level diagnostic highlights.</span>
@@ -480,6 +483,7 @@
         scan: 'Scanning detectors...',
         fix: 'Fixing flagged sentences',
         verify: 'Re-verifying...',
+        repair: 'Restoring missing figures...',
         finalize: 'Finalizing output...'
       };
       function pollProgress() {
@@ -528,6 +532,19 @@
 
         document.getElementById('scanStatus').textContent = '100% Cleaned (' + (data.retryTries || 0) + ' Loop Tries)';
         closeFixer();
+
+        // Number guard: surface any source figure still missing after repair.
+        var fw = document.getElementById('fidelityWarn');
+        if (fw) {
+          if (data.fidelity && data.fidelity.numbersPreserved === false) {
+            var missingList = (data.fidelity.missingNumbers || []).join(', ');
+            var note = (data.numberRepair && data.numberRepair.applied) ? ' (partially restored)' : '';
+            fw.textContent = '⚠ Missing from your original: ' + missingList + note + ' — review the output before publishing.';
+            fw.style.display = 'block';
+          } else {
+            fw.style.display = 'none';
+          }
+        }
 
         // Lead capture: prompt for email after a successful run (guests only)
         maybePromptEmail();
