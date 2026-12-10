@@ -154,7 +154,7 @@ function test(name, fn) {
       assert(src.includes('mimo-v2.6-flash'), `${name} must default mimo-v2.6-flash`);
       assert(src.includes('computeStylometry'), `${name} must have computeStylometry`);
       assert(src.includes('NARRATIVE_SIGNALS'), `${name} must have NARRATIVE_SIGNALS`);
-      assert(/version: 'v36'/.test(src), `${name} must carry VERSION_LOG v36`);
+      assert(/version: 'v37'/.test(src), `${name} must carry VERSION_LOG v37`);
     }
     assert(/userPrompt = userPrompt\.replace\(/.test(bw), 'build_worker must inject EXTRA_RULES into Pass 1 prompts');
     assert(/\+ EXTRA_RULES;/.test(bw), 'build_worker must append EXTRA_RULES to rehumanizeSentence');
@@ -193,6 +193,21 @@ function test(name, fn) {
     const bw = fs.readFileSync(path.join(root, 'build_worker.js'), 'utf8');
     assert(/userPrompt = userPrompt\.replace\(/.test(bw), 'Pass 1 must inject EXTRA_RULES');
     assert(/\+ EXTRA_RULES;/.test(bw), 'rehumanizeSentence must append EXTRA_RULES');
+  });
+
+  await test('Test 13: KEEP THE PROOF rule (AEO/GEO facts) in all artifacts (v37)', () => {
+    const root = path.join(__dirname, '..');
+    for (const rel of ['engine/humanizer.js', 'build_worker.js', 'worker.js']) {
+      const src = fs.readFileSync(path.join(root, rel), 'utf8');
+      assert(src.includes('KEEP THE PROOF'), `${rel} must carry the proof-preservation rule`);
+      assert(src.includes('never round it, drop it'), `${rel} must forbid rounding/dropping numbers`);
+      assert(src.includes('Keep each mechanism linked to its result'), `${rel} must keep mechanism-to-result links`);
+    }
+    // The rule must ride the shared injection points, not a single mode.
+    const bw = fs.readFileSync(path.join(root, 'build_worker.js'), 'utf8');
+    const extraStart = bw.indexOf('ADDITIONAL TELL-SIGN RULES');
+    const extraEnd = bw.indexOf('KEEP THE PROOF');
+    assert(extraStart !== -1 && extraEnd > extraStart, 'KEEP THE PROOF must live inside EXTRA_RULES');
   });
 
   console.log('\nALL DETERMINISTIC UNIT TESTS PASSED.');
