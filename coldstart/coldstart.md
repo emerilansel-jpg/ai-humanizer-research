@@ -1,5 +1,49 @@
 # Coldstart — AI Humanizer Engine & Research
 
+## 2026-12-10 — v36: 8th-grade readability + readable-shape format rules (DEPLOYED)
+
+- **Status:** DEPLOYED
+- **Commit:** `feat(humanizer): target 8th-grade readability and readable shape (v36)`
+- **Deploy:** `npx wrangler deploy` OK (wrangler 4.172.1)
+  - https://ai-humanizer.emerilansel.workers.dev
+  - jdpwriter.com/humanizer* + www + /api/humanizer* (zone jdpwriter.com)
+  - Version ID: `5a6517cf-affe-4c08-927d-1701fdf2e22f`
+
+- **User feedback driving this change:** last run (v35) was OK, but output should aim for 8th-grade reading level and be easier to read (paragraph breaks, lists, format preserve) — without weakening the anti-detection formula.
+
+- **What changed (engine + build_worker + rebuilt worker.js, all mirrored):**
+  - `EXTRA_RULES` (the single injection point shared by ALL Pass 1 modes + `rehumanizeSentence`) gained two rules:
+    1. **READABILITY: AIM FOR AN 8TH-GRADE READING LEVEL** (Gunning Fog near 8) — everyday words, one idea per sentence, mean sentence length 12-15 words, plain synonyms preferred, technical terms from the source kept but explained plainly, contractions/active voice.
+    2. **READABLE SHAPE (paragraphs and lists)** — preserve blank lines between paragraphs, 2-4 sentences per paragraph (no wall of text), headings/bullets/numbered lists kept line by line with markers exactly as input; never flatten a list into prose nor turn prose into a list.
+  - `getPurposeReadabilityInstruction` readabilityMap: new `eighth_grade` key; **`standard` (the live default, UI selector was removed in v34) now maps to "8th Grade (default target)"** with the Fog-near-8 wording; `high_school`/`university` kept as explicit opt-ins.
+  - Balance mode (UI default) voice line: "High School - University level" → "8th-grade reading level (plain and clear)".
+  - Pass 2 polish prompt: same two rules appended (currently unwired/dead path, kept consistent).
+  - VERSION_LOG → **v36** in `engine/store.js` + `build_worker.js`.
+
+- **Why EXTRA_RULES is the right lever:** `runPass1Rewrite` appends it to every mode's userPrompt via `userPrompt.replace('Respond ONLY with the rewritten text:', EXTRA_RULES + ...)`, and `rehumanizeSentence` concatenates it — so balance/academic/zerogpt/universal + the closed-loop sentence fixer all inherit the rules. `getPurposeReadabilityInstruction` alone only reaches balance mode's systemPrompt.
+
+- **Verification (all PASS):**
+  - `node engine/test.unit.js` → **12/12** (Test 12 NEW: asserts 8th-grade instruction + `8TH-GRADE READING LEVEL`/`READABLE SHAPE`/`Do not flatten a list` markers in engine, build_worker AND worker.js; v36 marker in Test 11)
+  - `node benchmark/_parity_check.js` → PARITY ALL OK
+  - `node benchmark/test_restore_headings.js` → PASS
+  - `npm run check:worker` → PASS
+  - `node engine/test.js` → PASS (live skipped by design)
+  - **Live local smoke** (`benchmark/_v36_readability_check.js`, balance mode, heading+list+4 AI paragraphs): input Fog **26** → output Fog **7**, mean sentence 27.6 → 15.3 w, estimatedAiScore 70 → **0**, stylometry 0.685 → 0.11, burstiness 7.02, format check `ok:true` (heading verbatim, 3 bullets verbatim, 5→5 paragraphs). First Mimo attempt "Empty content", retry OK (chain works).
+  - **Live production smoke:** `health` OK; `version-log` shows **v36**; `POST /api/humanizer/auto-loop-humanize` (balance) → heading preserved, `gunningFog: 8.3`, `estimatedAiScore: 0`, stylometry 0.23 (low), 2 paragraphs intact.
+  - UI https://jdpwriter.com/humanizer → HTTP 200.
+
+- **Portable skill updated:** `C:\Users\Kusuma\.agents\skills\humanizer\SKILL.md` → **v3.1.0**, new `### Readability and shape` section (8th-grade default + structure-holding rules, deferring to user sample/level) so the same two rules apply to other projects.
+
+- **Files touched:**
+  - `engine/humanizer.js`, `build_worker.js`, `worker.js` (rebuilt, 156,880 bytes), `engine/store.js`, `engine/test.unit.js`
+  - `benchmark/_v36_readability_check.js` (NEW, one-off live check)
+  - `coldstart/coldstart.md`
+
+- **Notes / open:**
+  - Pass 1 compression: 8th-grade rewrites run ~25-35% shorter than dense AI input (134 → 88 w in local smoke) — meaning kept, but watch fidelity on number-dense docs; `checkFidelity` still reports in auto-loop response.
+  - `runPass2Polish` remains defined-but-unwired in both engine and builder (pre-existing).
+  - Live ZeroGPT gate caveats from earlier sessions unchanged (over-trigger handling intact).
+
 ## 2026-12-09 — Formula upgrade v35: tells.js + stylometry + EXTRA_RULES + Layer A + Mimo (DEPLOYED)
 
 - **Status:** DEPLOYED
