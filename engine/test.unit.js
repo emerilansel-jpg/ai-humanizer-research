@@ -6,6 +6,8 @@ const {
   mechanicalClean,
   calculateMetrics,
   checkFidelity,
+  assessNumberRepair,
+  repairMissingNumbers,
   countSyllables,
   analyzeSentences,
   computeStylometry,
@@ -154,7 +156,7 @@ function test(name, fn) {
       assert(src.includes('mimo-v2.6-flash'), `${name} must default mimo-v2.6-flash`);
       assert(src.includes('computeStylometry'), `${name} must have computeStylometry`);
       assert(src.includes('NARRATIVE_SIGNALS'), `${name} must have NARRATIVE_SIGNALS`);
-      assert(/version: 'v37'/.test(src), `${name} must carry VERSION_LOG v37`);
+      assert(/version: 'v38'/.test(src), `${name} must carry VERSION_LOG v38`);
     }
     assert(/userPrompt = userPrompt\.replace\(/.test(bw), 'build_worker must inject EXTRA_RULES into Pass 1 prompts');
     assert(/\+ EXTRA_RULES;/.test(bw), 'build_worker must append EXTRA_RULES to rehumanizeSentence');
@@ -208,6 +210,59 @@ function test(name, fn) {
     const extraStart = bw.indexOf('ADDITIONAL TELL-SIGN RULES');
     const extraEnd = bw.indexOf('KEEP THE PROOF');
     assert(extraStart !== -1 && extraEnd > extraStart, 'KEEP THE PROOF must live inside EXTRA_RULES');
+  });
+
+  await test('Test 14: number-repair guard — restores source figures, never fabricates (v38)', () => {
+    assert(typeof assessNumberRepair === 'function', 'assessNumberRepair must be exported');
+    assert(typeof repairMissingNumbers === 'function', 'repairMissingNumbers must be exported');
+
+    const original = 'The grinder holds +/- 5% variance with 40mm burrs and a 1.2L hopper.';
+    const preRepair = 'The grinder holds variance with a hopper.'; // lost 5%, 40, 1.2
+
+    // 1. Clean restore of every source figure is accepted.
+    const good = 'The grinder holds +/- 5% variance with 40mm burrs and a 1.2L hopper.';
+    const v1 = assessNumberRepair(original, preRepair, good);
+    assert(v1.applied === true, 'clean restore must be accepted');
+    assert(v1.restored.length === 3, 'all three source figures restored, got: ' + v1.restored.join(','));
+
+    // 2. Inventing a figure the source never stated rejects the repair.
+    const fabricated = 'The grinder holds 5% variance with 40mm burrs and a 1.2L hopper, rated 99/100.';
+    const v2 = assessNumberRepair(original, preRepair, fabricated);
+    assert(v2.applied === false, 'fabricated number must reject the repair');
+    assert(v2.fabricated.includes('99') && v2.fabricated.includes('100'), 'invented figures must be flagged');
+
+    // 3. Dropping a figure the rewrite already had rejects the repair.
+    const pre2 = 'The grinder holds 5% variance with a hopper.';
+    const regression = 'The grinder holds variance with a hopper.';
+    const v3 = assessNumberRepair(original, pre2, regression);
+    assert(v3.applied === false, 'repair that loses an existing figure must be rejected');
+    assert(v3.lostExisting.includes('5'), 'lost 5 must be flagged');
+
+    // 4. A no-progress candidate is rejected.
+    const v4 = assessNumberRepair(original, preRepair, preRepair);
+    assert(v4.applied === false, 'no-progress repair must be rejected');
+
+    // 5. Partial strict improvement (some restored, none lost, none invented) is accepted.
+    const partial = 'The grinder holds 5% variance with a hopper.';
+    const v5 = assessNumberRepair(original, preRepair, partial);
+    assert(v5.applied === true, 'partial strict-improvement restore must be accepted');
+    assert(v5.stillMissing.length === 2, 'remaining gaps must still be reported');
+
+    // 6. Guard shipped in every artifact + UI warning wired.
+    const root = path.join(__dirname, '..');
+    for (const rel of ['engine/humanizer.js', 'build_worker.js', 'worker.js']) {
+      const src = fs.readFileSync(path.join(root, rel), 'utf8');
+      assert(src.includes('assessNumberRepair'), `${rel} must define assessNumberRepair`);
+      assert(src.includes('repairMissingNumbers'), `${rel} must define repairMissingNumbers`);
+      assert(src.includes('MISSING NUMBERS (from the original only)'), `${rel} must restrict repair to source-only figures`);
+      assert(src.includes('numberRepair'), `${rel} must expose numberRepair from auto-loop`);
+    }
+    const html = fs.readFileSync(path.join(root, 'engine/index.html'), 'utf8');
+    assert(html.includes('id="fidelityWarn"'), 'UI must have the fidelity warning element');
+    assert(html.includes('data.fidelity.numbersPreserved === false'), 'UI must render the warning from fidelity');
+    const wk = fs.readFileSync(path.join(root, 'worker.js'), 'utf8');
+    assert(wk.includes('fidelityWarn'), 'compiled worker must embed the UI warning');
+    assert(wk.includes('Restoring missing figures'), 'compiled worker must have the repair phase label');
   });
 
   console.log('\nALL DETERMINISTIC UNIT TESTS PASSED.');

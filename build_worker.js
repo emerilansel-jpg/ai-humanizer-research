@@ -583,7 +583,9 @@ function analyzeSentences(text) {
 }
 
 function checkFidelity(original, rewritten) {
-  const extractNumbers = (str) => (str.match(/\\b\\d+(?:\\.\\d+)?%?\\b/g) || []);
+  // No \b and no % suffix: figures glued to units (40mm, 1.2L, 5%) must be
+  // tracked as their numeric part, or losses like "40mm" slip through unseen.
+  const extractNumbers = (str) => (str.match(/\\d+(?:\\.\\d+)?/g) || []);
   const origNums = extractNumbers(original);
   const rewNums = extractNumbers(rewritten);
   const missingNums = origNums.filter(n => !rewNums.includes(n));
@@ -591,6 +593,69 @@ function checkFidelity(original, rewritten) {
     numbersPreserved: missingNums.length === 0,
     missingNumbers: missingNums
   };
+}
+
+// Mechanical acceptance test for a number-repair attempt. Pure function so the
+// no-fabrication rule is unit-testable without an LLM: a repair is accepted
+// only when it restores figures that exist in the source, loses none that the
+// rewrite already had, and invents none the source never stated.
+function assessNumberRepair(original, preRepairText, postRepairText) {
+  const extract = (str) => (str.match(/\\d+(?:\\.\\d+)?/g) || []);
+  const origNums = extract(original);
+  const preNums = extract(preRepairText);
+  const postNums = extract(postRepairText);
+  const preMissing = checkFidelity(original, preRepairText).missingNumbers;
+  const postMissing = checkFidelity(original, postRepairText).missingNumbers;
+  const restored = preMissing.filter(n => postNums.includes(n));
+  const stillMissing = preMissing.filter(n => !postNums.includes(n));
+  const lostExisting = preNums.filter(n => !postNums.includes(n));
+  // Figures the rewrite already carried that the source never had; the repair
+  // must not add any beyond that pre-existing set (that would be fabrication).
+  const preUnexpected = preNums.filter(n => !origNums.includes(n));
+  const postUnexpected = postNums.filter(n => !origNums.includes(n));
+  const fabricated = postUnexpected.filter(n => !preUnexpected.includes(n));
+  const applied =
+    restored.length > 0 &&
+    stillMissing.length < preMissing.length &&
+    lostExisting.length === 0 &&
+    fabricated.length === 0;
+  return { applied, restored, stillMissing, lostExisting, fabricated, preMissing, postMissing };
+}
+
+// One targeted LLM pass that puts ONLY the missing source numbers back.
+// Never invents: the prompt lists source-derived figures only, and
+// assessNumberRepair rejects the candidate if it drifts.
+async function repairMissingNumbers(original, rewritten, env = {}) {
+  const before = checkFidelity(original, rewritten);
+  if (before.numbersPreserved) {
+    return { text: rewritten, applied: false, skipped: true, restored: [], remaining: [] };
+  }
+  const missing = before.missingNumbers;
+  const systemPrompt = 'You are a careful copy editor. You restore figures that a rewrite dropped, without changing anything else.';
+  const userPrompt = \`The rewritten text below lost numbers that exist in the original. Put them back where the original states them.
+
+MISSING NUMBERS (from the original only): \${missing.join(', ')}
+
+ORIGINAL:
+\${original}
+
+REWRITTEN:
+\${rewritten}
+
+RULES:
+- Insert each missing number exactly once, in the place where the original states it.
+- Add NO number that is not in the MISSING NUMBERS list. Never invent, estimate, or round a figure.
+- Do not change, round, or remove any number already in the rewritten text.
+- Do not change any other wording, sentence order, paragraph breaks, headings, or list markers.
+- Return ONLY the full corrected rewritten text.\`;
+
+  const raw = await callLLM(systemPrompt, userPrompt, 0.2, 0, env);
+  const candidate = cleanFormattingOnly(String(raw || '').trim());
+  const verdict = assessNumberRepair(original, rewritten, candidate);
+  if (!verdict.applied) {
+    return { text: rewritten, applied: false, restored: [], remaining: missing, verdict };
+  }
+  return { text: candidate, applied: true, restored: verdict.restored, remaining: verdict.stillMissing, verdict };
 }
 
 function chatCompletionsUrl(base) {
@@ -1240,9 +1305,33 @@ async function autoLoopHumanize(rawInput, mode = 'universal', env = {}, onProgre
     }
   }
 
+  // Number guard: restore ONLY figures that exist in the source. A candidate
+  // that loses an existing number or invents a new one is rejected by
+  // assessNumberRepair, so this can never fabricate data into the outline.
+  let numberRepair = { attempted: false, applied: false, restored: [], remaining: [] };
+  const preRepairFidelity = checkFidelity(text, currentText);
+  if (!preRepairFidelity.numbersPreserved && preRepairFidelity.missingNumbers.length > 0) {
+    report('repair');
+    numberRepair.attempted = true;
+    try {
+      const repaired = await repairMissingNumbers(text, currentText, env);
+      numberRepair = {
+        attempted: true,
+        applied: Boolean(repaired.applied),
+        restored: repaired.restored || [],
+        remaining: repaired.remaining || []
+      };
+      if (repaired.applied) currentText = repaired.text;
+      console.log('[autoLoop] number repair ' + (repaired.applied ? 'applied' : 'rejected') +
+        ' restored=' + numberRepair.restored.join('|') + ' remaining=' + numberRepair.remaining.join('|'));
+    } catch (err) {
+      numberRepair.error = err.message;
+      console.warn('[autoLoop] number repair failed: ' + err.message);
+    }
+  }
+
   const evaluation = analyzeSentences(currentText);
   const metrics = calculateMetrics(currentText);
-  const fidelity = checkFidelity(text, currentText);
 
   // If real ZeroGPT was scanned, update detector scoreboard with authentic ZeroGPT data
   if (zeroGptScanResult && !zeroGptScanResult.scanFailed) {
@@ -1291,11 +1380,16 @@ async function autoLoopHumanize(rawInput, mode = 'universal', env = {}, onProgre
     console.warn('[autoLoop] format validation issues: ' + formatCheck.issues.join('; '));
   }
 
+  // Fidelity is recomputed on the FINAL text (post-repair, post-heading-restore)
+  // so the response never reports a stale number verdict.
+  const fidelity = checkFidelity(text, currentText);
+
   return {
     rewritten: currentText,
     metrics,
     evaluation,
     fidelity,
+    numberRepair,
     retryTries: retries,
     formatIssues: formatCheck.issues,
     liveScanResult,
@@ -1322,7 +1416,8 @@ const VERSION_LOG = [
   { version: 'v34', date: '2024-03-10', note: 'KV-backed persistence (Cloudflare KV binding DATA), session cookie auth, free credit grant on register' },
   { version: 'v35', date: '2026-12-09', note: 'Unified tells.js (139 banned / 46 formulas / 43 stylometry / 5 narrative), composite stylometry gauge, shared EXTRA_RULES in all rewrite modes, Layer A hardening (private-use/noncharacter/planes 14-16), Mimo primary model chain' },
   { version: 'v36', date: '2026-12-10', note: '8th-grade readability target (Gunning Fog ~8) + readable shape rules (short paragraphs, lists/headings preserved) in EXTRA_RULES and all Pass 1/Pass 2 prompts; standard readability now maps to 8th Grade' },
-  { version: 'v37', date: '2026-12-10', note: 'KEEP THE PROOF rule: numbers/units/specs and mechanism-to-result links preserved verbatim through rewrites (AEO/GEO content), in EXTRA_RULES shared by all modes + sentence rewriter' }
+  { version: 'v37', date: '2026-12-10', note: 'KEEP THE PROOF rule: numbers/units/specs and mechanism-to-result links preserved verbatim through rewrites (AEO/GEO content), in EXTRA_RULES shared by all modes + sentence rewriter' },
+  { version: 'v38', date: '2026-12-10', note: 'Number guard: assessNumberRepair rejects any repair that loses or invents a figure (no fabrication into the outline); auto-loop restores only missing source numbers via targeted pass; fidelity + numberRepair exposed in API and UI warning' }
 ];
 const COUPONS = { 'AIHUMAN-FREE100': { credits: 100, label: 'Free 100 credits' } };
 const RUN_COST = 10;
