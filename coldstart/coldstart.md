@@ -2,7 +2,10 @@
 
 ## 2026-12-14 — v39 parity gate + number-repair sanity guard (F-01) — LOCAL ONLY (not committed, not deployed)
 
-- **Status:** IN PROGRESS — all local gates PASS; waiting for user review before commit/deploy.
+- **Status:** DEPLOYED (v40)
+- **Commit:** `ada49f9` — `feat(humanizer): cover Wikipedia AI vocabulary and blader staging tells, guard number repair (v40)`
+- **Deploy:** `npx wrangler deploy` OK (wrangler 4.173.1) — Version ID `7aabcfb1-5ebe-4114-a8fd-403ddbf34bf1`
+  - live check: `/api/health` ok, `/api/version-log` returns **v40**, `https://jdpwriter.com/humanizer` HTTP 200
 
 ### Audit (gsd-audit-fix, no `.planning/` UAT files in this repo, so the project's own gates are the audit)
 All 4 gates PASS: `node engine/test.unit.js` **16/16**, `node benchmark/_parity_check.js` PARITY ALL OK, `node benchmark/test_restore_headings.js` PASS, `npm run check:worker` PASS.
