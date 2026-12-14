@@ -462,15 +462,28 @@ function test(name, fn) {
     assert(/version: 'v43'/.test(wk), 'worker.js must carry VERSION_LOG v43');
   });
 
-  await test('Test 19: ZeroGPT flag repair (v45)', async () => {
+  await test('Test 19: batched flag repair, advisory ZeroGPT score (v46)', async () => {
     const root = path.join(__dirname, '..');
     // 1. The repair call and its guard live in the engine, builder and worker.
     for (const rel of ['engine/humanizer.js', 'build_worker.js', 'worker.js']) {
       const src = fs.readFileSync(path.join(root, rel), 'utf8');
       assert(src.includes('repairZeroGptSentences'), `${rel} must define the ZeroGPT sentence repair`);
       assert(src.includes('assessZeroGptRepair'), `${rel} must guard the ZeroGPT repair`);
-      assert(src.includes('ZeroGPT repair applied'), `${rel} must log an applied ZeroGPT repair`);
+      assert(src.includes('sentence repair applied'), `${rel} must log an applied sentence repair`);
+      // v46: one batched call, counted once, and no rescan gate.
+      assert(src.includes('loops.repairCalls = 1'), `${rel} must count the batched repair as one call`);
+      assert(src.includes('+ loops.repairCalls +'), `${rel} must count repairCalls in totalCalls`);
+      assert(!src.includes('rescan not lower'), `${rel} must not gate the repair on a rescan`);
+      assert(!src.includes("loops.optionalPasses.push('zerogpt')"), `${rel} must not report a separate zerogpt pass`);
     }
+    // 2. The single-sentence pass is gone: no per-sentence rewrite in the loop.
+    for (const rel of ['engine/humanizer.js', 'build_worker.js', 'worker.js']) {
+      const src = fs.readFileSync(path.join(root, rel), 'utf8');
+      assert(!src.includes('const fixResults = await Promise.all(batch.map'), `${rel} must not run one call per flagged sentence`);
+    }
+    // 3. VERSION_LOG v46 shipped.
+    assert(/version: 'v46'/.test(fs.readFileSync(path.join(root, 'engine/store.js'), 'utf8')), 'store.js must carry v46');
+    assert(/version: 'v46'/.test(fs.readFileSync(path.join(root, 'build_worker.js'), 'utf8')), 'build_worker.js must carry v46');
 
     // 2. The reply parser accepts a fenced array and rejects a wrong count.
     assert.deepStrictEqual(parseSentenceReplacements('["a", "b"]', 2), ['a', 'b']);

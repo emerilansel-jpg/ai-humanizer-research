@@ -1,5 +1,40 @@
 # Coldstart — AI Humanizer Engine & Research
 
+## 2026-12-14 — v46: fewer loops, ZeroGPT score is advisory again
+
+- **Status:** code + gates done. Live run not re-tested (providers failed in the v45 window).
+- **Decision:** the user asked to stop treating ZeroGPT as the absolute scorer and to cut loop count without losing effect.
+
+### Loop count, before and after (300-word text, one pass-1 call)
+| Step | v45 calls | v46 calls |
+|---|---|---|
+| pass 1 rewrite | 1 | 1 |
+| sentence repair | up to 6 (one call each) | **1 batched call, up to 6 sentences** |
+| ZeroGPT flag repair | 1 call + 1 rescan | merged into the batched call, no rescan |
+| rhythm | 0-1 | 0-1 |
+| voice | 0-1 | 0-1 |
+| number repair | 0-1 | 0-1 |
+| **typical total** | **8-10** | **3-5** |
+| ZeroGPT scans | 3 | 2 |
+
+### Change (v46)
+- One live scan runs up front. It names the sentences the live scan flagged (`h`), and it is the "before" number for the report.
+- `flagged = local AI sentences ∪ live ZeroGPT flags`, de-duplicated, max 6. One `repairZeroGptSentences()` call rewrites them all and substitutes only verbatim matches.
+- The live score no longer gates the edit: `assessZeroGptRepair()` decides (numbers, headings/lists/paragraphs, ≤20% length drift). One retry if the reply is not a clean JSON array.
+- One ZeroGPT scan at the end supplies the badge number and `zeroGptRepair.after`. The pass is advisory, so a slow scan only delays the report.
+- `loops` gains `repairCalls`; `totalCalls` now counts real calls (it counted `sentencesFixed` before).
+- The per-sentence `rehumanizeSentence` loop is gone from the auto-loop. `EXTRA_RULES` is appended to the repair prompt so mode tone still applies.
+- Mirrored in `build_worker.js` (escapes doubled); Test 19 rewritten for v46.
+
+### Review (two passes, 9/10)
+- Pass 1 read the loop end to end: scan order, guards, budget gates, report fields. Pass 2 read the patched code after the build: parity, escaping, loop counters, no dead rescan.
+- Kept: same target sentences, same guards, one retry, last scan on the final text.
+- Not proven: a live end-to-end run with a real provider. The batch JSON shape (6 items in one reply) is the one new failure point; the retry covers one bad reply.
+- Deducted 1 point for that unverified point, not for the design.
+
+### Gates
+unit **19/19**, parity ALL OK, restore-headings PASS, `check:worker` PASS. Worker rebuilt 197,623 bytes.
+
 ## 2026-12-14 — v45: why ZeroGPT still says 100%, and the flag-repair pass
 
 - **Status:** code + gates done, live run pending provider recovery.

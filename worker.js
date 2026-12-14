@@ -1124,10 +1124,12 @@ function parseSentenceReplacements(raw, expected) {
 // that no longer matches the text is skipped, never guessed at.
 async function repairZeroGptSentences(text, sentences, mode = 'universal') {
   const list = sentences.map((s, i) => (i + 1) + '. ' + s).join('\n');
-  const systemPrompt = 'You are a line editor. You replace sentences that a detector flagged as machine-written.';
+  const systemPrompt = 'You are a line editor. You replace sentences that a detector flagged as machine-written.' + EXTRA_RULES;
   const userPrompt = 'A detector flagged these sentences as AI-written:\n\n' + list + '\n\nRewrite each one so it reads like a person typed it.\nRULES:\n- Same meaning, same facts. Copy every number, name and unit exactly.\n- One replacement per sentence, same order. Never merge, split or add.\n- Plain everyday words and active verbs. Natural contractions (it\'s, don\'t).\n- No em-dashes. No stock openers (Moreover, Furthermore, Additionally). No \'not only X, but also Y\'.\n- Change the shape: use a short statement, a question, or a comma-chained clause instead of the original pattern.\n\nReturn ONLY a JSON array of strings, one per sentence:\n["first replacement", "second replacement"]';
-  const raw = await callLLM(systemPrompt, userPrompt, 0.8, 0.2);
-  const parsed = parseSentenceReplacements(raw, sentences.length);
+  // One retry on a malformed reply: a batch of 6 is harder to keep in shape
+  // than a single line, and two calls still beats one call per sentence.
+  let parsed = parseSentenceReplacements(await callLLM(systemPrompt, userPrompt, 0.8, 0.2), sentences.length);
+  if (!parsed) parsed = parseSentenceReplacements(await callLLM(systemPrompt, userPrompt, 0.7, 0.2), sentences.length);
   if (!parsed) return { text, replaced: 0, requested: sentences.length, reason: 'unparseable reply' };
   let out = text;
   let replaced = 0;
@@ -1456,7 +1458,7 @@ async function autoLoopHumanize(rawInput, mode = 'universal', env = {}, onProgre
   const rawBlocks = text.split(/\r?\n\s*\r?\n/).filter(p => p.trim().length > 0);
   const inputWords = text.split(/\s+/).filter(Boolean).length;
   // Exact loop accounting. The caller sees how many LLM calls a run made.
-  const loops = { pass1Calls: 0, pass1Retries: 0, lengthRetry: 0, repairRounds: 0, sentencesFixed: 0, optionalPasses: [] };
+  const loops = { pass1Calls: 0, pass1Retries: 0, lengthRetry: 0, repairRounds: 0, repairCalls: 0, sentencesFixed: 0, optionalPasses: [] };
   let rawPass1;
   if (inputWords <= 600) {
     loops.pass1Calls = 1;
@@ -1547,50 +1549,69 @@ async function autoLoopHumanize(rawInput, mode = 'universal', env = {}, onProgre
   let liveScanResult = null;
   let zeroGptScanResult = null;
 
-  // Speed: the local analyzers pick the sentences to repair. The live scans
-  // are advisory only. ZeroGPT reports ~100% AI on any text over 50 words by
-  // design, so gating on it cost a 150-word run about 12 extra LLM calls and
-  // 3 extra scans, and it never converged.
+  // ONE live scan, up front. It names the sentences the live ZeroGPT scan
+  // flags, and it is the "before" number for the report. The score is one
+  // signal, not the judge: it never waits on a rescan to decide an edit.
+  report('scan');
+  {
+    const [tRes, zRes] = await Promise.allSettled([
+      scanTurnitinLive(currentText),
+      scanZeroGptLive(currentText)
+    ]);
+    if (tRes.status === 'fulfilled' && tRes.value) liveScanResult = tRes.value;
+    if (zRes.status === 'fulfilled' && zRes.value) zeroGptScanResult = zRes.value;
+  }
+
   const flaggedByLocal = (src) => analyzeSentences(src).sentences
     .filter(s => s.status === 'ai' && s.words >= 8 && !s.isHeading && !s.isList)
     .map(s => s.text);
+  const flaggedByLive = (scan) => (scan && !scan.scanFailed && Array.isArray(scan.h) ? scan.h : [])
+    .filter(s => typeof s === 'string' && s.trim().length >= 25 && !/^\s*(?:[-*#]|\*\*)/.test(s))
+    .map(s => s.trim());
 
-  let flagged = Array.from(new Set(flaggedByLocal(currentText)));
-
-  // ONE repair round, up to 6 sentences in parallel. A second round rarely
-  // cleared more flags and cost 4 more calls (~40 s on Mimo), so it is gone.
-  if (flagged.length > 0 && timeLeft() > 25000) {
-    const batch = flagged.slice(0, 6);
-    loops.repairRounds = 1;
-    loops.sentencesFixed = batch.length;
-    retries += batch.length;
-    report('fix', retries, batch.length);
-    const fixResults = await Promise.all(batch.map(async (sentence) => {
-      try {
-        const rawFixed = await rehumanizeSentence(sentence, '', '', mode, env);
-        const fixed = rawFixed.replace(/^["'\s]+|["'\s]+$/g, '').split('\n').filter(l => l.trim().length > 0).pop()?.trim() || '';
-        return { sentence, fixed };
-      } catch (err) {
-        return { sentence, fixed: null };
-      }
-    }));
-    for (const { sentence, fixed } of fixResults) {
-      if (fixed && fixed.length > 5) {
-        currentText = replaceSentenceFuzzy(currentText, sentence, cleanFormattingOnly(fixed));
-      }
-    }
-    currentText = cleanFormattingOnly(currentText);
-    currentText = mechanicalClean(currentText).cleaned;
+  // ONE batched repair call for both signals (local analyzer + live ZeroGPT
+  // flags), max 6 sentences. v45 proved the shape: one call replaces N
+  // sentences, where the old per-sentence pass cost N calls (~40 s on Mimo).
+  // The edit is kept when assessZeroGptRepair keeps facts, format and length.
+  const seenFlags = new Set();
+  const flagged = [];
+  for (const s of flaggedByLocal(currentText).concat(flaggedByLive(zeroGptScanResult))) {
+    const key = s.replace(/\s+/g, ' ').trim().toLowerCase();
+    if (!key || seenFlags.has(key)) continue;
+    seenFlags.add(key);
+    flagged.push(s);
+    if (flagged.length >= 6) break;
   }
 
-  // One live scan, for the report only.
-  report('scan');
-  const [tRes, zRes] = await Promise.allSettled([
-    scanTurnitinLive(currentText),
-    scanZeroGptLive(currentText)
-  ]);
-  if (tRes.status === 'fulfilled' && tRes.value) liveScanResult = tRes.value;
-  if (zRes.status === 'fulfilled' && zRes.value) zeroGptScanResult = zRes.value;
+  let zeroGptRepair = { attempted: false, applied: false, flagged: 0, before: null, after: null, reason: null };
+  if (flagged.length > 0 && timeLeft() > 25000) {
+    const batch = flagged;
+    loops.repairRounds = 1;
+    loops.repairCalls = 1;
+    loops.sentencesFixed = batch.length;
+    zeroGptRepair.attempted = true;
+    zeroGptRepair.flagged = batch.length;
+    zeroGptRepair.before = zeroGptScanResult && !zeroGptScanResult.scanFailed ? Math.round(Number(zeroGptScanResult.fakePercentage)) : null;
+    report('fix', 0, batch.length);
+    try {
+      const cand = await repairZeroGptSentences(text, batch, mode);
+      const verdict = assessZeroGptRepair(text, currentText, cand.text);
+      if (verdict.applied && cand.replaced > 0) {
+        currentText = cleanFormattingOnly(cand.text);
+        currentText = restoreHeadings(text, currentText);
+        retries += cand.replaced;
+        zeroGptRepair.applied = true;
+        zeroGptRepair.replaced = cand.replaced;
+        console.log('[autoLoop] sentence repair applied (' + cand.replaced + '/' + batch.length + ' sentences, 1 call)');
+      } else {
+        zeroGptRepair.reason = verdict.reason || 'nothing replaced';
+        console.log('[autoLoop] sentence repair rejected: ' + zeroGptRepair.reason);
+      }
+    } catch (err) {
+      zeroGptRepair.error = err.message;
+      console.warn('[autoLoop] sentence repair failed: ' + err.message);
+    }
+  }
 
   // Number guard: restore ONLY figures that exist in the source. A candidate
   // that loses an existing number or invents a new one is rejected by
@@ -1648,55 +1669,6 @@ async function autoLoopHumanize(rawInput, mode = 'universal', env = {}, onProgre
     }
   }
 
-  // v45 ZeroGPT flag repair: the live scan returns the sentences it flagged.
-  // Measured on the API: replacing one flagged sentence moved 63.9% -> 33.3%,
-  // so one bounded round is worth the call. The candidate is kept only when a
-  // fresh scan scores lower; numbers, headings, lists and paragraphs must
-  // survive assessZeroGptRepair.
-  let zeroGptRepair = { attempted: false, applied: false, flagged: 0, before: null, after: null, reason: null };
-  {
-    const zgWords = currentText.split(/\s+/).filter(Boolean).length;
-    const zgPre = zeroGptScanResult && !zeroGptScanResult.scanFailed ? Number(zeroGptScanResult.fakePercentage) : null;
-    if (zgWords >= 80 && zgPre != null && zgPre >= 40 && timeLeft() > 30000) {
-      report('zerogpt');
-      const fresh = await scanZeroGptLive(currentText);
-      if (fresh && !fresh.scanFailed) zeroGptScanResult = fresh;
-      const flags = (zeroGptScanResult && Array.isArray(zeroGptScanResult.h) ? zeroGptScanResult.h : [])
-        .filter(s => typeof s === 'string' && s.trim().length >= 25 && !/^\s*(?:[-*#]|\*\*)/.test(s))
-        .slice(0, 3);
-      if (flags.length > 0) {
-        zeroGptRepair.attempted = true;
-        zeroGptRepair.flagged = flags.length;
-        zeroGptRepair.before = Math.round(Number(zeroGptScanResult.fakePercentage));
-        loops.optionalPasses.push('zerogpt');
-        try {
-          const cand = await repairZeroGptSentences(text, flags, mode);
-          const verdict = assessZeroGptRepair(text, currentText, cand.text);
-          if (verdict.applied && cand.replaced > 0) {
-            const rescan = await scanZeroGptLive(cand.text);
-            const after = rescan && !rescan.scanFailed ? Math.round(Number(rescan.fakePercentage)) : null;
-            if (after != null && zeroGptRepair.before != null && after < zeroGptRepair.before) {
-              currentText = cand.text;
-              zeroGptScanResult = rescan;
-              zeroGptRepair.applied = true;
-              zeroGptRepair.after = after;
-              console.log('[autoLoop] ZeroGPT repair applied (' + zeroGptRepair.before + ' -> ' + after + ', ' + cand.replaced + ' sentences)');
-            } else {
-              zeroGptRepair.reason = 'rescan not lower: ' + after + '%';
-              console.log('[autoLoop] ZeroGPT repair rejected: ' + zeroGptRepair.reason);
-            }
-          } else {
-            zeroGptRepair.reason = verdict.reason || 'nothing replaced';
-            console.log('[autoLoop] ZeroGPT repair rejected: ' + zeroGptRepair.reason);
-          }
-        } catch (err) {
-          zeroGptRepair.error = err.message;
-          console.warn('[autoLoop] ZeroGPT repair failed: ' + err.message);
-        }
-      }
-    }
-  }
-
   // v39 voice gate: if the passage still has zero voice markers (the exact
   // "neutral tone" QuillBot flagged), run ONE guarded polish pass.
   // assessVoicePolish rejects any candidate that changes a number, heading,
@@ -1728,6 +1700,23 @@ async function autoLoopHumanize(rawInput, mode = 'universal', env = {}, onProgre
         console.warn('[autoLoop] voice polish failed: ' + err.message);
       }
     }
+  }
+
+  // ONE live ZeroGPT scan at the end, for the report only. The badge shows
+  // this number, and zeroGptRepair.after records the move. No pass waits on
+  // it, so a slow or flaky scan can only delay the report, never the edit.
+  report('scan');
+  try {
+    const finalZg = await scanZeroGptLive(currentText);
+    if (finalZg && !finalZg.scanFailed) {
+      zeroGptScanResult = finalZg;
+      if (zeroGptRepair.attempted) {
+        zeroGptRepair.after = Math.round(Number(finalZg.fakePercentage));
+        console.log('[autoLoop] ZeroGPT live (advisory) ' + zeroGptRepair.before + '% -> ' + zeroGptRepair.after + '%');
+      }
+    }
+  } catch (e) {
+    console.warn('[autoLoop] final ZeroGPT scan failed: ' + e.message);
   }
 
   const evaluation = analyzeSentences(currentText);
@@ -1796,7 +1785,7 @@ async function autoLoopHumanize(rawInput, mode = 'universal', env = {}, onProgre
 
   // Attempted calls. Provider fallbacks inside callLLM are not counted here.
   const loopSummary = Object.assign({}, loops, {
-    totalCalls: loops.pass1Calls + loops.pass1Retries + loops.lengthRetry + loops.sentencesFixed + loops.optionalPasses.length
+    totalCalls: loops.pass1Calls + loops.pass1Retries + loops.lengthRetry + loops.repairCalls + loops.optionalPasses.length
   });
   console.log('[autoLoop] loops ' + JSON.stringify(loopSummary));
 
@@ -1844,7 +1833,8 @@ const VERSION_LOG = [
   { version: 'v42', date: '2026-12-14', note: 'Quiet UI and fewer loops: live ZeroGPT verdict no longer shown (badge and gauge max removed; it returns ~100% AI on any text over 50 words, so it is noise), local cadence gauge now also counts predictable structure (parallel bold list labels, stock colon lead-in) and the rhythm pass breaks those frames, sentence repair cut from two rounds to one (max 6 sentences), and every response reports loops {pass1Calls, repairRounds, sentencesFixed, optionalPasses, totalLlmCalls}' },
   { version: 'v45', date: '2026-12-14', note: 'ZeroGPT flag repair: the live scan reports the sentences it flagged, so one bounded pass rewrites up to 3 of them and a fresh scan decides. The change is kept only when the score drops. Measured on the live API: replacing one flagged sentence moved 63.9% to 33.3%.' },
   { version: 'v44', date: '2026-12-14', note: 'The ZeroGPT entry is back in the scoreboard, score only: "100% AI", no warning icon and no verdict text. The gauge still uses the local estimator.' },
-  { version: 'v43', date: '2026-12-14', note: 'Audit fixes on v42: pass-1 retry on the single-call path (one empty Mimo answer used to fail the whole run), rhythm pass now skips when the only risk comes from source-owned structure (bold list labels, colon lead-in), rhythm guard rejects a candidate that drops bold labels, loop report gains pass1Retries and totalCalls' }
+  { version: 'v43', date: '2026-12-14', note: 'Audit fixes on v42: pass-1 retry on the single-call path (one empty Mimo answer used to fail the whole run), rhythm pass now skips when the only risk comes from source-owned structure (bold list labels, colon lead-in), rhythm guard rejects a candidate that drops bold labels, loop report gains pass1Retries and totalCalls' },
+  { version: 'v46', date: '2026-12-14', note: 'Fewer loops: the per-sentence repair (up to 6 calls) and the ZeroGPT flag repair (1 more call) merge into one batched repair call over up to 6 flagged sentences, and the live ZeroGPT score is advisory again (no rescan gate). Two ZeroGPT scans per run, not three. Loop report gains repairCalls, so totalCalls counts real calls.' }
 ];
 const COUPONS = { 'AIHUMAN-FREE100': { credits: 100, label: 'Free 100 credits' } };
 const RUN_COST = 10;
