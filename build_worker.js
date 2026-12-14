@@ -1284,6 +1284,13 @@ function computeUniformity(text) {
   // Contraction forms only: "student's" is a possessive, not a contraction.
   const contractions = (text.match(/\\b(?:[\\w]+n't|[\\w]+'(?:re|ve|ll|d|m)|(?:it|that|there|what|who|how|he|she|let|here|this)'s)\\b/gi) || []).length;
 
+  // Predictable structure: a colon lead-in followed by bullets that all open
+  // with the same bold label shape ("**Label:** ..."). QuillBot names this
+  // pattern directly ("Predictable structure"), so measure it here.
+  const bullets = (text.match(/^\\s*[-*]\\s+/gm) || []).length;
+  const parallelListLabels = (text.match(/^\\s*[-*]\\s+\\*\\*[^*]+\\*\\*/gm) || []).length;
+  const leadInColon = /[^.\\n]{15,}:\\s*\\r?\\n\\s*[-*]/.test(text) ? 1 : 0;
+
   return {
     sentenceCount: n,
     meanLength: Number(mean.toFixed(1)),
@@ -1293,7 +1300,10 @@ function computeUniformity(text) {
     openerRepeatRatio: n > 1 ? Number((backToBack / (n - 1)).toFixed(2)) : 0,
     maxOpenerReuse,
     repeatTrigramRatio: Number(repeatTrigramRatio.toFixed(3)),
-    contractions
+    contractions,
+    bullets,
+    parallelListLabels,
+    leadInColon
   };
 }
 
@@ -1314,6 +1324,8 @@ function scoreQuillbotRisk(text) {
   else if (u.repeatTrigramRatio > 0.02) { score += 8; reasons.push('some recycled phrases'); }
   const wc = (text.match(/\\b[\\w'-]+\\b/g) || []).length;
   if (wc >= 80 && u.contractions === 0) { score += 8; reasons.push('no contractions'); }
+  if (u.parallelListLabels >= 3) { score += 12; reasons.push('parallel list labels (' + u.parallelListLabels + ')'); }
+  if (u.leadInColon) { score += 6; reasons.push('stock colon lead-in before list'); }
   score = Math.min(100, Math.max(0, Math.round(score)));
   return Object.assign({ score, reasons, tier: score >= 60 ? 'high' : (score >= 25 ? 'medium' : 'low') }, u);
 }
@@ -1346,6 +1358,7 @@ async function deuniformText(original, rewritten, mode = 'universal', env = {}) 
 - Mix sentence lengths: some 2-6 words, some 8-16, and one 22-30 word sentence where the content fits.
 - Change the first word of any sentence that opens like the one before it.
 - Rewrite a repeated phrase the second time it appears.
+- Break predictable structure: rewrite the sentence that introduces a list so it is not a stock frame, and let one bullet run long and another short. Keep every bold label and its colon exactly as written.
 - Do NOT add or remove facts. Do NOT change any number, name, heading, list marker, or paragraph break. Keep exactly \${numParagraphs} paragraph(s) separated by blank lines.
 - Keep the same meaning and the same 8th-grade reading level. Return ONLY the revised text.
 
@@ -1376,13 +1389,17 @@ async function autoLoopHumanize(rawInput, mode = 'universal', env = {}, onProgre
   // Rewrite in bounded chunks so long documents are never truncated.
   const rawBlocks = text.split(/\\r?\\n\\s*\\r?\\n/).filter(p => p.trim().length > 0);
   const inputWords = text.split(/\\s+/).filter(Boolean).length;
+  // Exact loop accounting. The caller sees how many LLM calls a run made.
+  const loops = { pass1Calls: 0, lengthRetry: 0, repairRounds: 0, sentencesFixed: 0, optionalPasses: [] };
   let rawPass1;
   if (inputWords <= 600) {
+    loops.pass1Calls = 1;
     report('rewrite', 0, 1);
     rawPass1 = await runPass1Rewrite(text, mode, env, purpose, readability);
     report('rewrite', 1, 1);
   } else {
     const chunks = splitBlocksForRewrite(rawBlocks);
+    loops.pass1Calls = chunks.length;
     const rewrittenChunks = [];
     // Parallel chunk rewrite (bounded concurrency): each chunk is an
     // independent LLM call. Running them sequentially made a 2.2k-word doc
@@ -1430,6 +1447,7 @@ async function autoLoopHumanize(rawInput, mode = 'universal', env = {}, onProgre
     const inW = text.split(/\\s+/).filter(Boolean).length;
     const outW = currentText.split(/\\s+/).filter(Boolean).length;
     if (inW >= 80 && outW < inW * 0.75 && timeLeft() > 45000) {
+      loops.lengthRetry = 1;
       report('rewrite', 0, 1);
       try {
         const retry = cleanFormattingOnly(await runPass1Rewrite(
@@ -1465,10 +1483,12 @@ async function autoLoopHumanize(rawInput, mode = 'universal', env = {}, onProgre
 
   let flagged = Array.from(new Set(flaggedByLocal(currentText)));
 
-  // Round 1 repairs up to 8 sentences in parallel. Round 2 re-checks locally
-  // and repairs up to 4 more. No live re-scan between rounds.
-  for (let round = 0; round < 2 && flagged.length > 0 && timeLeft() > 25000; round++) {
-    const batch = flagged.slice(0, round === 0 ? 6 : 4);
+  // ONE repair round, up to 6 sentences in parallel. A second round rarely
+  // cleared more flags and cost 4 more calls (~40 s on Mimo), so it is gone.
+  if (flagged.length > 0 && timeLeft() > 25000) {
+    const batch = flagged.slice(0, 6);
+    loops.repairRounds = 1;
+    loops.sentencesFixed = batch.length;
     retries += batch.length;
     report('fix', retries, batch.length);
     const fixResults = await Promise.all(batch.map(async (sentence) => {
@@ -1487,8 +1507,6 @@ async function autoLoopHumanize(rawInput, mode = 'universal', env = {}, onProgre
     }
     currentText = cleanFormattingOnly(currentText);
     currentText = mechanicalClean(currentText).cleaned;
-    const done = new Set(batch);
-    flagged = flaggedByLocal(currentText).filter(s => !done.has(s));
   }
 
   // One live scan, for the report only.
@@ -1508,6 +1526,7 @@ async function autoLoopHumanize(rawInput, mode = 'universal', env = {}, onProgre
   if (!preRepairFidelity.numbersPreserved && preRepairFidelity.missingNumbers.length > 0 && timeLeft() > 20000) {
     report('repair');
     numberRepair.attempted = true;
+    loops.optionalPasses.push('numbers');
     try {
       const repaired = await repairMissingNumbers(text, currentText, env);
       numberRepair = {
@@ -1537,6 +1556,7 @@ async function autoLoopHumanize(rawInput, mode = 'universal', env = {}, onProgre
     if (preWc >= 60 && preRisk.score > 25 && rewriteMs < 45000 && timeLeft() > 25000) {
       report('rhythm');
       uniformityRepair.attempted = true;
+      loops.optionalPasses.push('rhythm');
       uniformityRepair.before = preRisk.score;
       try {
         const candidate = await deuniformText(text, currentText, mode, env);
@@ -1565,6 +1585,7 @@ async function autoLoopHumanize(rawInput, mode = 'universal', env = {}, onProgre
     if (preWc >= 80 && preVoice.contractions === 0 && preVoice.questions === 0 && preVoice.casualTails === 0 && timeLeft() > 15000) {
       report('voice');
       voiceRepair.attempted = true;
+      loops.optionalPasses.push('voice');
       voiceRepair.before = preVoice;
       try {
         const candidate = await polishVoice(text, currentText, mode, env);
@@ -1650,6 +1671,11 @@ async function autoLoopHumanize(rawInput, mode = 'universal', env = {}, onProgre
   // so the response never reports a stale number verdict.
   const fidelity = checkFidelity(text, currentText);
 
+  const loopSummary = Object.assign({}, loops, {
+    totalLlmCalls: loops.pass1Calls + loops.lengthRetry + loops.sentencesFixed + loops.optionalPasses.length
+  });
+  console.log('[autoLoop] loops ' + JSON.stringify(loopSummary));
+
   return {
     rewritten: currentText,
     metrics,
@@ -1658,6 +1684,7 @@ async function autoLoopHumanize(rawInput, mode = 'universal', env = {}, onProgre
     numberRepair,
     uniformityRepair,
     voiceRepair,
+    loops: loopSummary,
     retryTries: retries,
     formatIssues: formatCheck.issues,
     liveScanResult,
@@ -1688,7 +1715,8 @@ const VERSION_LOG = [
   { version: 'v38', date: '2026-12-10', note: 'Number guard: assessNumberRepair rejects any repair that loses or invents a figure (no fabrication into the outline); auto-loop restores only missing source numbers via targeted pass; fidelity + numberRepair exposed in API and UI warning' },
   { version: 'v39', date: '2026-12-11', note: 'Detector bypass: Copyleaks explain-API collocation bans (336x/871x AI-corpus phrases), mechanical contractions, HUMAN VOICE + AVOID AI-CORPUS PHRASES rules, stock-opener removal, voice metrics (computeVoiceMarkers) and guarded voice-polish pass (assessVoicePolish) in auto-loop' },
   { version: 'v40', date: '2026-12-14', note: 'Source-audit coverage: Wikipedia AI-vocabulary gaps (meticulous, garner, align with, deep dive, bolster, valuable, intricate, enduring) and blader/humanizer staging tells (one-line closers, staged run-ups, arguing with no one, document talk) now mechanically cleaned; NO STAGED RUN-UPS, NO ARGUING WITH NO ONE, NO FORCED TRIADS, NO DECORATIVE FORMATTING and PREFER PLAIN GRAMMAR rules in EXTRA_RULES; number-repair sanity guard rejects prompt echo/format loss/length blow-up' },
-  { version: 'v41', date: '2026-12-14', note: 'Speed and QuillBot pass: mimo-v2.6-flash stays the rewrite model (PesatRouter only as a failure fallback; fast model for guarded edit passes), 45 s per-call timeout (engine + worker fetch), completion budget raised to 8192 tokens for 200-1000 word inputs, repair loop picked by the local analyzers (live ZeroGPT signal no longer drives 12 extra calls on a 150-word run), time budget skips optional passes, new local QuillBot cadence gauge (computeUniformity/scoreQuillbotRisk) with a guarded rhythm pass (assessDeuniform/deuniformText), burstiness rules replace the old 5-18 word ceiling' }
+  { version: 'v41', date: '2026-12-14', note: 'Speed and QuillBot pass: mimo-v2.6-flash stays the rewrite model (PesatRouter only as a failure fallback; fast model for guarded edit passes), 45 s per-call timeout (engine + worker fetch), completion budget raised to 8192 tokens for 200-1000 word inputs, repair loop picked by the local analyzers (live ZeroGPT signal no longer drives 12 extra calls on a 150-word run), time budget skips optional passes, new local QuillBot cadence gauge (computeUniformity/scoreQuillbotRisk) with a guarded rhythm pass (assessDeuniform/deuniformText), burstiness rules replace the old 5-18 word ceiling' },
+  { version: 'v42', date: '2026-12-14', note: 'Quiet UI and fewer loops: live ZeroGPT verdict no longer shown (badge and gauge max removed; it returns ~100% AI on any text over 50 words, so it is noise), local cadence gauge now also counts predictable structure (parallel bold list labels, stock colon lead-in) and the rhythm pass breaks those frames, sentence repair cut from two rounds to one (max 6 sentences), and every response reports loops {pass1Calls, repairRounds, sentencesFixed, optionalPasses, totalLlmCalls}' }
 ];
 const COUPONS = { 'AIHUMAN-FREE100': { credits: 100, label: 'Free 100 credits' } };
 const RUN_COST = 10;

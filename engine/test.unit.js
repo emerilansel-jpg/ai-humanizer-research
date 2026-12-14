@@ -9,6 +9,8 @@ const {
   assessNumberRepair,
   repairMissingNumbers,
   computeVoiceMarkers,
+  computeUniformity,
+  scoreQuillbotRisk,
   assessVoicePolish,
   countSyllables,
   analyzeSentences,
@@ -393,6 +395,43 @@ function test(name, fn) {
     assert(fs.readFileSync(path.join(root, 'engine/tells.js'), 'utf8').includes('Staged run-up (blader/humanizer)'), 'tells.js must carry the new formula tells');
     assert(fs.readFileSync(path.join(root, 'worker.js'), 'utf8').includes('Staged run-up (blader/humanizer)'), 'worker.js must inline the new formula tells');
     assert(fs.readFileSync(path.join(root, 'build_worker.js'), 'utf8').includes("require('./engine/tells')"), 'build_worker.js must build from tells.js');
+  });
+
+  await test('Test 18: quiet ZeroGPT UI, loop accounting, predictable-structure gauge (v42)', () => {
+    const root = path.join(__dirname, '..');
+    const labeled = 'GEO relies on four core techniques:\n\n- **Direct answers:** Put clear definitions early. AI systems grab the takeaways fast.\n- **Citations:** Original research and quotes raise the odds an LLM cites you.\n- **Schema:** Structured data helps models map brands and people.\n- **Mentions:** LLMs weigh consensus across their training data and live web indices.';
+
+    // 1. The gauge sees predictable structure (QuillBot's own wording).
+    const u = computeUniformity(labeled);
+    assert(u.parallelListLabels === 4, 'must count 4 parallel bold list labels, got ' + u.parallelListLabels);
+    assert(u.bullets === 4, 'must count 4 bullets, got ' + u.bullets);
+    assert(u.leadInColon === 1, 'must flag the colon lead-in before the list');
+    const risk = scoreQuillbotRisk(labeled);
+    assert(risk.reasons.some(r => /parallel list labels/.test(r)), 'risk must name parallel list labels: ' + risk.reasons.join(' | '));
+    assert(risk.reasons.some(r => /colon lead-in/.test(r)), 'risk must name the colon lead-in: ' + risk.reasons.join(' | '));
+
+    // 2. The new signals ship in every artifact and the rhythm pass targets them.
+    for (const rel of ['engine/humanizer.js', 'build_worker.js', 'worker.js']) {
+      const src = fs.readFileSync(path.join(root, rel), 'utf8');
+      assert(src.includes('parallelListLabels'), `${rel} must carry parallelListLabels`);
+      assert(src.includes('loops: loopSummary'), `${rel} must expose loops from auto-loop`);
+    }
+    for (const rel of ['engine/humanizer.js', 'build_worker.js']) {
+      const src = fs.readFileSync(path.join(root, rel), 'utf8');
+      assert(src.includes('Break predictable structure'), `${rel} must tell the rhythm pass to break stock list frames`);
+    }
+
+    // 3. The ZeroGPT warning is gone from the UI and the compiled worker.
+    const html = fs.readFileSync(path.join(root, 'engine/index.html'), 'utf8');
+    assert(!html.includes('det_zerogpt'), 'UI must not render a ZeroGPT badge');
+    assert(!html.includes('zeroGptScore'), 'UI must not let live ZeroGPT drive the gauge');
+    const wk = fs.readFileSync(path.join(root, 'worker.js'), 'utf8');
+    assert(!wk.includes('det_zerogpt'), 'compiled worker must not render a ZeroGPT badge');
+
+    // 4. VERSION_LOG v42 in store + builder + worker.
+    assert(/version: 'v42'/.test(fs.readFileSync(path.join(root, 'engine/store.js'), 'utf8')), 'store.js must carry VERSION_LOG v42');
+    assert(/version: 'v42'/.test(fs.readFileSync(path.join(root, 'build_worker.js'), 'utf8')), 'build_worker.js must carry VERSION_LOG v42');
+    assert(/version: 'v42'/.test(wk), 'worker.js must carry VERSION_LOG v42');
   });
 
   console.log('\nALL DETERMINISTIC UNIT TESTS PASSED.');

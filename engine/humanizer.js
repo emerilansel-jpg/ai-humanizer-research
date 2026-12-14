@@ -431,6 +431,13 @@ function computeUniformity(text) {
   // Contraction forms only: "student's" is a possessive, not a contraction.
   const contractions = (text.match(/\b(?:[\w]+n't|[\w]+'(?:re|ve|ll|d|m)|(?:it|that|there|what|who|how|he|she|let|here|this)'s)\b/gi) || []).length;
 
+  // Predictable structure: a colon lead-in followed by bullets that all open
+  // with the same bold label shape ("**Label:** ..."). QuillBot names this
+  // pattern directly ("Predictable structure"), so measure it here.
+  const bullets = (text.match(/^\s*[-*]\s+/gm) || []).length;
+  const parallelListLabels = (text.match(/^\s*[-*]\s+\*\*[^*]+\*\*/gm) || []).length;
+  const leadInColon = /[^.\n]{15,}:\s*\r?\n\s*[-*]/.test(text) ? 1 : 0;
+
   return {
     sentenceCount: n,
     meanLength: Number(mean.toFixed(1)),
@@ -440,7 +447,10 @@ function computeUniformity(text) {
     openerRepeatRatio: n > 1 ? Number((backToBack / (n - 1)).toFixed(2)) : 0,
     maxOpenerReuse,
     repeatTrigramRatio: Number(repeatTrigramRatio.toFixed(3)),
-    contractions
+    contractions,
+    bullets,
+    parallelListLabels,
+    leadInColon
   };
 }
 
@@ -462,6 +472,8 @@ function scoreQuillbotRisk(text) {
   else if (u.repeatTrigramRatio > 0.02) { score += 8; reasons.push('some recycled phrases'); }
   const wc = (text.match(/\b[\w'-]+\b/g) || []).length;
   if (wc >= 80 && u.contractions === 0) { score += 8; reasons.push('no contractions'); }
+  if (u.parallelListLabels >= 3) { score += 12; reasons.push('parallel list labels (' + u.parallelListLabels + ')'); }
+  if (u.leadInColon) { score += 6; reasons.push('stock colon lead-in before list'); }
   score = Math.min(100, Math.max(0, Math.round(score)));
   return Object.assign({ score, reasons, tier: score >= 60 ? 'high' : (score >= 25 ? 'medium' : 'low') }, u);
 }
@@ -499,6 +511,7 @@ async function deuniformText(original, rewritten, mode = 'universal', env = {}) 
 - Mix sentence lengths: some 2-6 words, some 8-16, and one 22-30 word sentence where the content fits.
 - Change the first word of any sentence that opens like the one before it.
 - Rewrite a repeated phrase the second time it appears.
+- Break predictable structure: rewrite the sentence that introduces a list so it is not a stock frame, and let one bullet run long and another short. Keep every bold label and its colon exactly as written.
 - Do NOT add or remove facts. Do NOT change any number, name, heading, list marker, or paragraph break. Keep exactly ${numParagraphs} paragraph(s) separated by blank lines.
 - Keep the same meaning and the same 8th-grade reading level. Return ONLY the revised text.
 
@@ -1581,13 +1594,17 @@ async function autoLoopHumanize(rawInput, mode = 'universal', onProgress, option
   //    Small inputs keep the old single-call path (no behavior change).
   const rawBlocks = text.split(/\r?\n\s*\r?\n/).filter(p => p.trim().length > 0);
   const inputWords = text.split(/\s+/).filter(Boolean).length;
+  // Exact loop accounting. The caller sees how many LLM calls a run made.
+  const loops = { pass1Calls: 0, lengthRetry: 0, repairRounds: 0, sentencesFixed: 0, optionalPasses: [] };
   let rawPass1;
   if (inputWords <= 600) {
+    loops.pass1Calls = 1;
     report('rewrite', 0, 1);
     rawPass1 = await runPass1Rewrite(text, mode, purpose, readability);
     report('rewrite', 1, 1);
   } else {
     const chunks = splitBlocksForRewrite(rawBlocks);
+    loops.pass1Calls = chunks.length;
     const rewrittenChunks = [];
     // Parallel chunk rewrite (bounded concurrency): each chunk is an
     // independent LLM call. Running them sequentially made a 2.2k-word doc
@@ -1639,6 +1656,7 @@ async function autoLoopHumanize(rawInput, mode = 'universal', onProgress, option
     const inW = text.split(/\s+/).filter(Boolean).length;
     const outW = currentText.split(/\s+/).filter(Boolean).length;
     if (inW >= 80 && outW < inW * 0.75 && timeLeft() > 45000) {
+      loops.lengthRetry = 1;
       report('rewrite', 0, 1);
       try {
         const retry = cleanFormattingOnly(await runPass1Rewrite(
@@ -1675,10 +1693,12 @@ async function autoLoopHumanize(rawInput, mode = 'universal', onProgress, option
 
   let flagged = Array.from(new Set(flaggedByLocal(currentText)));
 
-  // Round 1 repairs up to 8 sentences in parallel. Round 2 re-checks locally
-  // and repairs up to 4 more. No live re-scan between rounds.
-  for (let round = 0; round < 2 && flagged.length > 0 && timeLeft() > 25000; round++) {
-    const batch = flagged.slice(0, round === 0 ? 6 : 4);
+  // ONE repair round, up to 6 sentences in parallel. A second round rarely
+  // cleared more flags and cost 4 more calls (~40 s on Mimo), so it is gone.
+  if (flagged.length > 0 && timeLeft() > 25000) {
+    const batch = flagged.slice(0, 6);
+    loops.repairRounds = 1;
+    loops.sentencesFixed = batch.length;
     retries += batch.length;
     report('fix', retries, batch.length);
     const fixResults = await Promise.all(batch.map(async (sentence) => {
@@ -1697,8 +1717,6 @@ async function autoLoopHumanize(rawInput, mode = 'universal', onProgress, option
     }
     currentText = cleanFormattingOnly(currentText);
     currentText = mechanicalClean(currentText).cleaned;
-    const done = new Set(batch);
-    flagged = flaggedByLocal(currentText).filter(s => !done.has(s));
   }
 
   // One live scan, for the report only.
@@ -1718,6 +1736,7 @@ async function autoLoopHumanize(rawInput, mode = 'universal', onProgress, option
   if (!preRepairFidelity.numbersPreserved && preRepairFidelity.missingNumbers.length > 0 && timeLeft() > 20000) {
     report('repair');
     numberRepair.attempted = true;
+    loops.optionalPasses.push('numbers');
     try {
       const repaired = await repairMissingNumbers(text, currentText);
       numberRepair = {
@@ -1747,6 +1766,7 @@ async function autoLoopHumanize(rawInput, mode = 'universal', onProgress, option
     if (preWc >= 60 && preRisk.score > 25 && rewriteMs < 45000 && timeLeft() > 25000) {
       report('rhythm');
       uniformityRepair.attempted = true;
+      loops.optionalPasses.push('rhythm');
       uniformityRepair.before = preRisk.score;
       try {
         const candidate = await deuniformText(text, currentText, mode);
@@ -1778,6 +1798,7 @@ async function autoLoopHumanize(rawInput, mode = 'universal', onProgress, option
     if (preWc >= 80 && preVoice.contractions === 0 && preVoice.questions === 0 && preVoice.casualTails === 0 && timeLeft() > 15000) {
       report('voice');
       voiceRepair.attempted = true;
+      loops.optionalPasses.push('voice');
       voiceRepair.before = preVoice;
       try {
         const candidate = await polishVoice(text, currentText, mode);
@@ -1862,6 +1883,11 @@ async function autoLoopHumanize(rawInput, mode = 'universal', onProgress, option
   // so the response never reports a stale number verdict.
   const fidelity = checkFidelity(text, currentText);
 
+  const loopSummary = Object.assign({}, loops, {
+    totalLlmCalls: loops.pass1Calls + loops.lengthRetry + loops.sentencesFixed + loops.optionalPasses.length
+  });
+  console.log('[autoLoop] loops ' + JSON.stringify(loopSummary));
+
   return {
     rewritten: currentText,
     metrics,
@@ -1870,6 +1896,7 @@ async function autoLoopHumanize(rawInput, mode = 'universal', onProgress, option
     numberRepair,
     uniformityRepair,
     voiceRepair,
+    loops: loopSummary,
     retryTries: retries,
     formatIssues: formatCheck.issues,
     liveScanResult,

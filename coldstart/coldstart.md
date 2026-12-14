@@ -1,5 +1,30 @@
 # Coldstart — AI Humanizer Engine & Research
 
+## 2026-12-14 — v42: quiet ZeroGPT UI, exact loop count, fewer loops, predictable-structure gauge
+
+- **Status:** CODE DONE, gates 18/18 PASS, committed/deployed/pushed in this session.
+- **Files touched:** `engine/humanizer.js`, `build_worker.js`, `worker.js` (rebuilt 188,819 bytes), `engine/index.html`, `engine/store.js`, `engine/test.unit.js`, `coldstart/coldstart.md`
+
+### User asks
+1. Do not show the ZeroGPT warning (`⚠ 100% AI — Your Text is AI/GPT Generated`); keep the UI minimal.
+2. Tell exactly how many loops a rewrite runs, improve the bypass formula, reduce loops.
+
+### Changes
+- **UI (engine/index.html, embedded into worker at build):** the ZeroGPT badge is gone and the gauge no longer takes `max(local, liveZero)`. The local estimator alone drives the gauge. The live ZeroGPT number stays in the API response (`evaluation.zeroGptScore`, `detectors.zerogpt`) for debugging, but nothing renders it. Reason kept in a code comment: ZeroGPT returns ~100% on any text over 50 words, including real human text.
+- **Loop accounting:** `autoLoopHumanize` builds `loops = {pass1Calls, lengthRetry, repairRounds, sentencesFixed, optionalPasses[]}` and returns `loops` plus `totalLlmCalls`; one log line `[autoLoop] loops {...}`.
+- **Fewer loops:** sentence repair cut from 2 rounds (6 then 4) to **1 round, max 6 sentences**. Worst case for a 300-word run is now 1 pass-1 call + 6 sentence calls + 1 rhythm + 1 voice + 1 numbers = 10, typical 2–3.
+- **Formula (QuillBot):** `computeUniformity` now returns `bullets`, `parallelListLabels` (bullets shaped `**Label:**`), and `leadInColon` (colon line before a list). `scoreQuillbotRisk` adds +12 for ≥3 parallel labels and +6 for the colon lead-in (both are QuillBot's "Predictable structure"). `deuniformText` now tells the rhythm pass to break the stock list frame and vary bullet length, while keeping every bold label and colon exactly.
+- **VERSION_LOG → v42** (`engine/store.js` + `build_worker.js`). Test 18 added; imports `computeUniformity`/`scoreQuillbotRisk`.
+
+### Verification
+- Gates: `node build_worker.js`, `node --check worker.js`, `node engine/test.unit.js` **18/18**, `_parity_check.js` PARITY ALL OK, `test_restore_headings.js` PASS, `npm run check:worker` PASS.
+- **Live run (user's GEO sample, 316 words out, balance):** `loops {pass1Calls:1, lengthRetry:0, repairRounds:0, sentencesFixed:0, optionalPasses:["rhythm"], totalLlmCalls:2}`, 99.9 s. Gauge 70 → 26. Numbers kept, `formatIssues: []`. The rhythm pass was **attempted but failed** (Mimo returned empty content, then two pesat deadlines), so the output kept 4 parallel labels and the stock lead-in — residual risk 26 is that plus one repeated opener.
+- Not measured: QuillBot scan of the new output (needs a browser session), and the UI was not viewed in a browser.
+
+### Open
+- Rhythm pass runs on the fallback chain when Mimo returns empty; a failed rhythm pass costs ~40 s. Consider one fast retry instead of two pesat attempts.
+- Parallel labels stay in list-heavy source content by design (format preservation), so the gauge floors near 18 on those documents.
+
 ## 2026-12-14 — v39 parity gate + number-repair sanity guard (F-01) — LOCAL ONLY (not committed, not deployed)
 
 - **Status:** DEPLOYED (v40)
