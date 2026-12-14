@@ -249,6 +249,18 @@ function countSyllables(word) {
   return matches ? matches.length : 1;
 }
 
+// v39: human-voice markers. QuillBot's explainer flags "neutral tone" +
+// "predictable structure"; the 0% ablation variant added a question, casual
+// tails and contractions. Counted per passage so the auto-loop can gate on it.
+// Possessives ("student's") are NOT counted — only contraction forms.
+function computeVoiceMarkers(text) {
+  const contractions = (text.match(/\b(?:[\w]+n't|[\w]+'(?:re|ve|ll|d|m)|(?:it|that|there|what|who|how|he|she|let|here|this)'s)\b/gi) || []).length;
+  const questions = (text.match(/\?/g) || []).length;
+  const personMarks = (text.match(/\b(?:I|we|you|my|our|your|us|ours)\b/gi) || []).length;
+  const casualTails = (text.match(/\b(?:though|honestly|honest|anyway)\b/gi) || []).length;
+  return { contractions, questions, personMarks, casualTails };
+}
+
 function calculateMetrics(text) {
   const rawParagraphs = text.split(/\r?\n\s*\r?\n/).filter(p => p.trim().length > 0);
   const sentences = text.match(/[^.!?]+[.!?]+/g) || [text];
@@ -280,6 +292,7 @@ function calculateMetrics(text) {
     humanPercent: sentenceEval.humanPercent,
     mixedPercent: sentenceEval.mixedPercent,
     aiSentenceCount: sentenceEval.aiSentenceCount,
+    voice: computeVoiceMarkers(text),
     stylometry: computeStylometry(text),
     sentenceEval
   };
@@ -627,12 +640,29 @@ function assessNumberRepair(original, preRepairText, postRepairText) {
   const preUnexpected = preNums.filter(n => !origNums.includes(n));
   const postUnexpected = postNums.filter(n => !origNums.includes(n));
   const fabricated = postUnexpected.filter(n => !preUnexpected.includes(n));
+  // Candidate sanity: a repair may only insert figures. A model that echoes its
+  // prompt, drops headings or lists, or resends the whole document is rejected
+  // here even when its numbers happen to line up (live defect, 2026-12-14).
+  const body = String(postRepairText || '');
+  const PROMPT_LEAK = /MISSING NUMBERS|REWRITTEN:|RULES:|Return ONLY/i;
+  const fmt = body.trim() ? validateFormat(original, body) : { ok: false, issues: ['empty candidate'] };
+  const paras = (s) => s.split(/\r?\n\s*\r?\n/).filter(p => p.trim()).length;
+  const wc = (s) => s.split(/\s+/).filter(Boolean).length;
+  const preWords = wc(String(preRepairText || ''));
+  const postWords = wc(body);
+  let rejectReason = null;
+  if (!body.trim()) rejectReason = 'empty candidate';
+  else if (PROMPT_LEAK.test(body)) rejectReason = 'prompt text leaked into candidate';
+  else if (!fmt.ok) rejectReason = 'format: ' + fmt.issues.join('; ');
+  else if (paras(String(preRepairText || '')) !== paras(body)) rejectReason = 'paragraph count changed';
+  else if (postWords < preWords * 0.5 || postWords > Math.round(preWords * 1.5) + 20) rejectReason = 'length drift ' + preWords + '->' + postWords;
   const applied =
+    !rejectReason &&
     restored.length > 0 &&
     stillMissing.length < preMissing.length &&
     lostExisting.length === 0 &&
     fabricated.length === 0;
-  return { applied, restored, stillMissing, lostExisting, fabricated, preMissing, postMissing };
+  return { applied, rejectReason, restored, stillMissing, lostExisting, fabricated, preMissing, postMissing };
 }
 
 // One targeted LLM pass that puts ONLY the missing source numbers back.
@@ -669,6 +699,63 @@ RULES:
     return { text: rewritten, applied: false, restored: [], remaining: missing, verdict };
   }
   return { text: candidate, applied: true, restored: verdict.restored, remaining: verdict.stillMissing, verdict };
+}
+
+// v39 voice guard: accept a voice-polish candidate ONLY if it strictly adds
+// voice markers and changes no number, heading, list, paragraph, or length.
+// Pure function so it is unit-testable without an LLM (mirrors assessNumberRepair).
+function assessVoicePolish(original, preText, postText) {
+  if (!postText || postText.trim().length < 50) {
+    return { applied: false, reason: 'empty candidate' };
+  }
+  const pre = computeVoiceMarkers(preText);
+  const post = computeVoiceMarkers(postText);
+  const score = (v) => v.contractions + v.questions * 2 + v.casualTails;
+  if (score(post) <= score(pre)) {
+    return { applied: false, reason: 'no voice gained', before: pre, after: post };
+  }
+  // Numbers must be byte-identical as a set — the polish may never touch data.
+  const nums = (s) => (s.match(/\d+(?:\.\d+)?/g) || []).sort().join('|');
+  if (nums(preText) !== nums(postText)) {
+    return { applied: false, reason: 'numbers changed', before: pre, after: post };
+  }
+  // Structure: headings/lists/non-English vs the ORIGINAL source.
+  const fmt = validateFormat(original, postText);
+  if (!fmt.ok) {
+    return { applied: false, reason: 'format: ' + fmt.issues.join('; '), before: pre, after: post };
+  }
+  const paras = (s) => s.split(/\r?\n\s*\r?\n/).filter(p => p.trim()).length;
+  if (paras(preText) !== paras(postText)) {
+    return { applied: false, reason: 'paragraph count changed', before: pre, after: post };
+  }
+  // Length sanity: ±25% of the pre-polish word count.
+  const wc = (s) => s.split(/\s+/).filter(Boolean).length;
+  const preW = wc(preText), postW = wc(postText);
+  if (postW < preW * 0.75 || postW > preW * 1.25) {
+    return { applied: false, reason: 'length drift ' + preW + '->' + postW, before: pre, after: post };
+  }
+  return { applied: true, before: pre, after: post, gained: score(post) - score(pre) };
+}
+
+// One guarded LLM pass that adds natural human voice to a flat passage.
+// The candidate is rejected by assessVoicePolish unless voice strictly grows
+// and nothing structural or numeric changes.
+async function polishVoice(original, rewritten, mode = 'universal', env = {}) {
+  const numParagraphs = rewritten.split(/\r?\n\s*\r?\n/).filter(p => p.trim()).length || 1;
+  const systemPrompt = 'You are a copy editor who adds natural human voice to flat text without changing its meaning, facts, or structure.';
+  const userPrompt = `The text below reads machine-flat: no contractions, no questions, no casual sentence endings. Give it a human voice with MINIMAL edits:
+- Use contractions naturally (it's, don't, can't, we're) - about 2 to 4 per 100 words.
+- If the register allows, turn one plain statement into a natural question the reader would ask. For formal text, prefer contractions and casual endings over questions.
+- You may end one sentence with 'though', 'honest', or 'in the end'.
+- Vary one sentence opener so two consecutive sentences do not start the same way.
+- Do NOT change any number, fact, heading, list marker, or paragraph break. Keep exactly ${numParagraphs} paragraph(s) separated by blank lines.
+- Keep the 8th-grade reading level. Return ONLY the polished text.
+
+TEXT:
+${rewritten}`;
+  const raw = await callLLM(systemPrompt, userPrompt, 0.6, 0.15, env);
+  const candidate = cleanFormattingOnly(mechanicalClean(String(raw || '').trim()).cleaned);
+  return candidate;
 }
 
 function getCredentials() {
@@ -897,6 +984,13 @@ ADDITIONAL TELL-SIGN RULES (apply to every passage):
 - READABILITY: AIM FOR AN 8TH-GRADE READING LEVEL (Gunning Fog near 8). Use everyday words a 13-14 year old knows. Keep the technical terms the source uses, but explain them in plain words. One idea per sentence, active voice, natural contractions (don't, it's, can't). Keep mean sentence length near 12-15 words, and prefer a plain one- or two-syllable word whenever it carries the same meaning.
 - READABLE SHAPE (paragraphs and lists): keep the input's structure. Preserve the blank lines between paragraphs and keep each paragraph to 2-4 sentences carrying one idea each; never merge everything into one wall of text. Keep headings, bullet points, and numbered lists line by line with their markers exactly as the input has them. Do not flatten a list into prose, and do not turn prose into a list.
 - KEEP THE PROOF: copy every number, unit, range, and spec exactly as the source writes it (for example 0.5 C, 415 BCE, 20 minutes, +/- 2%) - never round it, drop it, or replace it with a vague word. Keep each mechanism linked to its result: when the source says what causes what, keep both halves instead of collapsing the claim into an adjective. These specifics are what a careful reader checks, so they survive every simplification.
+- HUMAN VOICE: write like a person, not a template. Use contractions naturally (it's, don't, can't, we're) - a passage over 60 words should contain at least two. Where the source allows it, use first or second person (I, we, you). Ask at least one real question per 150 words when the content allows it. It is fine to end a sentence with 'though', 'honest', or 'in the end'. Never start two consecutive sentences the same way, and never open with stock transitions ('In practice,', 'Moreover,', 'That said,').
+- AVOID AI-CORPUS PHRASES: detectors match your wording against huge AI and human corpora. Never write 'concerns about data privacy and' (say 'worry about who sees the data'), 'AI has opened up new ways' (say 'AI has created new ways'), 'opens new ways to' (say 'makes it possible to'), or 'These tools track' (name the tool: 'The app watches...'). If the source itself uses a stock AI noun phrase like 'digital learning platforms', prefer a plainer equivalent ('study apps') unless it is a strict technical term. Numbers and specs stay exact (see KEEP THE PROOF).
+- NO STAGED RUN-UPS OR CLOSERS (blader/humanizer): never open with 'Here's the thing', 'Honestly?', 'Let's be honest', 'Truth be told', or 'The hard part is'. Never close a paragraph with 'Let that sink in', 'That is the real win', or 'This shows the importance of'. State the point, then stop on the last concrete fact.
+- NO ARGUING WITH NO ONE: drop objections nobody raised ('this isn't mainly about X', 'a tempting approach would be'), and do not invent options the source never compares.
+- NO FORCED TRIADS: use the number of items the meaning needs. Do not pad a list to three items, and do not turn two facts into a three-part flourish.
+- NO DECORATIVE FORMATTING: no bold for decoration, no emoji or arrows inside headings, no ALL-CAPS heading words. Use sentence case for headings and plain punctuation quotes.
+- PREFER PLAIN GRAMMAR: 'is/are/has' beats 'serves as', 'features', 'offers', 'boasts'. 'wrote', 'used', 'tried', 'died' beat 'authored', 'utilized', 'attempted', 'passed away'. Do not write about the document ('this article will discuss', 'the following table') - describe the subject itself. Do not repeat the heading in the first sentence under it.
 `;
 
 // Pass 1: High-Speed Mode-Adaptive Neural Reconstruction (Superhumanizer Architecture)
@@ -930,7 +1024,7 @@ CORE BALANCED RULES (OPTIMIZED FOR ALL DETECTORS):
    - Neutralize ChatGPT green-list clustering: avoid predictable transitions and AI cliché pairings.
 3. CONVERSATIONAL & SCHOLARLY BALANCE (BEATS TURNITIN & CLAUDE DETECTOR):
    - Clean, educated, objective voice at an 8th-grade reading level (plain and clear; not thesaurus stuffing, not crude slang).
-   - Use natural prepositional openers ('In practice,', 'On the hardware side,', 'Across departments,') and organic pivots ('Still,', 'Even so,').
+   - Use natural prepositional openers sparingly and vary them every time (never reuse the same opener twice in a row; do not rely on 'In practice,' or 'Still,' as crutches).
    - Remove Anthropic/Claude hallmarks: NO excessive ethical caveats, NO "it's important to remember", NO "on one hand / on the other hand", NO didactic lecture framing.
 4. ABSOLUTE BANS ACROSS ALL DETECTORS:
    - ZERO em-dashes (—) or en-dashes (–).
@@ -966,7 +1060,7 @@ CORE RULES:
    - BAN THE SYNTHETIC "USE X TO Y" TEMPLATE: Do NOT repeatedly write "Actors use/rely on X to Y and Z" ('Advisors rely on software to catch...', 'Faculty use models to sort...'). State what happens directly with varied sentence structures.
    - Mix short 5-9 word statements with fluid 14-18 word compound sentences connected naturally with ', and', ', but', or ', so'.
    - NEVER write consecutive sentences that start with the same grammatical structure or generic plural subjects ('Universities...', 'Professors...', 'Teachers...', 'Students...').
-   - Use natural prepositional starters ('In the classroom,', 'Across campus,', 'In research labs,', 'On the hardware side,') and conversational pivots ('Still,', 'Even so,', 'In practice,').
+   - Vary how sentences start (subjects, time markers, short questions, plain statements) and never repeat the same opener twice; avoid stock pivots ('Still,', 'Even so,', 'In practice,').
    - Include light natural contractions where appropriate (hasn't, isn't, didn't, doesn't).
 2. GROUNDED CONCRETE REALIA & ACTIVE IDIOMS:
    - Replace abstract nominalizations with concrete working parts (e.g. filing cabinets, course platforms, weekly quizzes, graduation records, honor codes, department boards, packet buffers, regional server clusters, repo rates, bond yields).
@@ -1511,7 +1605,8 @@ async function autoLoopHumanize(rawInput, mode = 'universal', onProgress, option
         attempted: true,
         applied: Boolean(repaired.applied),
         restored: repaired.restored || [],
-        remaining: repaired.remaining || []
+        remaining: repaired.remaining || [],
+        reason: (repaired.verdict && repaired.verdict.rejectReason) || null
       };
       if (repaired.applied) currentText = repaired.text;
       console.log('[autoLoop] number repair ' + (repaired.applied ? 'applied' : 'rejected') +
@@ -1519,6 +1614,38 @@ async function autoLoopHumanize(rawInput, mode = 'universal', onProgress, option
     } catch (err) {
       numberRepair.error = err.message;
       console.warn('[autoLoop] number repair failed: ' + err.message);
+    }
+  }
+
+  // v39 voice gate: if the passage still has zero voice markers (the exact
+  // "neutral tone" QuillBot flagged), run ONE guarded polish pass.
+  // assessVoicePolish rejects any candidate that changes a number, heading,
+  // list, paragraph count, or drifts >25% in length.
+  let voiceRepair = { attempted: false, applied: false, before: null, after: null, reason: null };
+  {
+    const preVoice = computeVoiceMarkers(currentText);
+    const preWc = currentText.split(/\s+/).filter(Boolean).length;
+    if (preWc >= 80 && preVoice.contractions === 0 && preVoice.questions === 0 && preVoice.casualTails === 0) {
+      report('voice');
+      voiceRepair.attempted = true;
+      voiceRepair.before = preVoice;
+      try {
+        const candidate = await polishVoice(text, currentText, mode);
+        const verdict = assessVoicePolish(text, currentText, candidate);
+        if (verdict.applied) {
+          currentText = candidate;
+          voiceRepair.applied = true;
+          voiceRepair.after = verdict.after;
+          console.log('[autoLoop] voice polish applied (gained ' + verdict.gained + '): ' +
+            JSON.stringify(verdict.before) + ' -> ' + JSON.stringify(verdict.after));
+        } else {
+          voiceRepair.reason = verdict.reason;
+          console.log('[autoLoop] voice polish rejected: ' + verdict.reason);
+        }
+      } catch (err) {
+        voiceRepair.error = err.message;
+        console.warn('[autoLoop] voice polish failed: ' + err.message);
+      }
     }
   }
 
@@ -1581,6 +1708,7 @@ async function autoLoopHumanize(rawInput, mode = 'universal', onProgress, option
     evaluation,
     fidelity,
     numberRepair,
+    voiceRepair,
     retryTries: retries,
     formatIssues: formatCheck.issues,
     liveScanResult,
@@ -1599,6 +1727,9 @@ module.exports = {
   checkFidelity,
   assessNumberRepair,
   repairMissingNumbers,
+  computeVoiceMarkers,
+  assessVoicePolish,
+  polishVoice,
   countSyllables,
   buildHumanizerPrompt: (text) => text,
   callLLM,

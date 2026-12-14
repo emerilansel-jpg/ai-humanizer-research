@@ -8,6 +8,8 @@ const {
   checkFidelity,
   assessNumberRepair,
   repairMissingNumbers,
+  computeVoiceMarkers,
+  assessVoicePolish,
   countSyllables,
   analyzeSentences,
   computeStylometry,
@@ -89,10 +91,11 @@ function test(name, fn) {
     for (const tell of ['nestled', 'renowned for', 'groundbreaking', 'needless to say', 'valuable insights']) {
       assert(!cleaned.toLowerCase().includes(tell), `"${tell}" must be removed`);
     }
-    // tells.js single source of truth counts (coldstart 2026-12-09)
-    assert(tells.BANNED_PATTERN_SOURCES.length === 139, 'banned count must stay 139');
-    assert(tells.AI_FORMULA_SOURCES.length === 46, 'formula count must stay 46');
-    assert(tells.STYLOMETRY_PHRASE_SOURCES.length === 43, 'stylometry count must stay 43');
+    // tells.js single source of truth counts (v39: +2 Copyleaks collocations,
+    // +22 mechanical contractions, +4 corpus-phrase stylometry entries)
+    assert(tells.BANNED_PATTERN_SOURCES.length === 185, 'banned count must stay 185');
+    assert(tells.AI_FORMULA_SOURCES.length === 48, 'formula count must stay 48');
+    assert(tells.STYLOMETRY_PHRASE_SOURCES.length === 47, 'stylometry count must stay 47');
     assert(tells.NARRATIVE_SIGNAL_SOURCES.length === 5, 'narrative count must stay 5');
   });
 
@@ -263,6 +266,133 @@ function test(name, fn) {
     const wk = fs.readFileSync(path.join(root, 'worker.js'), 'utf8');
     assert(wk.includes('fidelityWarn'), 'compiled worker must embed the UI warning');
     assert(wk.includes('Restoring missing figures'), 'compiled worker must have the repair phase label');
+  });
+
+  await test('Test 15: v39 detector bypass — HUMAN VOICE rules, collocation bans, voice metrics, guarded polish (all artifacts)', () => {
+    const root = path.join(__dirname, '..');
+
+    // 1. Mechanical collocation bans (Copyleaks explain-API discoveries).
+    const col = mechanicalClean('AI has opened up new ways. There are real concerns about data privacy and more.');
+    assert(!/AI has opened up new/i.test(col.cleaned), 'AI has opened up new must be replaced');
+    assert(!/concerns about data privacy/i.test(col.cleaned), 'concerns about data privacy must be replaced');
+
+    // 2. Mechanical contractions (v39 voice enforcement).
+    const con = mechanicalClean('It is not possible that we do not know. They are not ready and we cannot wait.');
+    assert(!/\bIt is not\b/.test(con.cleaned), 'It is not must contract');
+    assert(!/\bdo not\b/.test(con.cleaned), 'do not must contract');
+    assert(!/\bcannot\b/.test(con.cleaned), 'cannot must contract');
+    assert(/isn't/.test(con.cleaned) && /don't/.test(con.cleaned) && /can't/.test(con.cleaned), 'contracted forms must appear');
+    // Sentence capitalization must survive contraction at sentence start.
+    const cap = mechanicalClean('It is fine. We are ready.');
+    assert(/^It's fine/.test(cap.cleaned.trim()), 'sentence-initial contraction keeps capital: ' + cap.cleaned);
+
+    // 3. Voice markers: flat text scores zero, voiced text scores above.
+    const flat = calculateMetrics('Students now use digital learning platforms to plan their study time. These tools track how each student is doing and they adjust the lessons to fit. The plan has three parts and the app gives feedback.');
+    assert(flat.voice && flat.voice.contractions === 0 && flat.voice.questions === 0, 'flat text must have zero voice markers');
+    const voiced = calculateMetrics("It's fine, isn't it? I don't think we're lost - though I wasn't sure at first. We are here now, anyway.");
+    assert(voiced.voice.contractions >= 3, 'voiced text must count contractions, got ' + voiced.voice.contractions);
+    assert(voiced.voice.questions >= 1, 'voiced text must count questions');
+
+    // 4. assessVoicePolish: pure guard — accepts voice gain, rejects number drift.
+    const orig = 'The plan has three parts. Review notes for 20 minutes.';
+    const pre = 'The plan has three parts. Review notes for 20 minutes.';
+    const good = "The plan has three parts, doesn't it? Review notes for 20 minutes.";
+    const bad = "The plan has three parts, doesn't it? Review notes for 25 minutes.";
+    const v1 = assessVoicePolish(orig, pre, good);
+    assert(v1.applied === true, 'voice-gaining candidate must be accepted: ' + v1.reason);
+    const v2 = assessVoicePolish(orig, pre, bad);
+    assert(v2.applied === false && /number/.test(v2.reason), 'number-changing candidate must be rejected: ' + v2.reason);
+    const v3 = assessVoicePolish(orig, pre, pre);
+    assert(v3.applied === false, 'no-gain candidate must be rejected');
+
+    // 5. Markers present in every artifact.
+    for (const rel of ['engine/humanizer.js', 'build_worker.js', 'worker.js']) {
+      const src = fs.readFileSync(path.join(root, rel), 'utf8');
+      assert(src.includes('HUMAN VOICE'), `${rel} must carry the HUMAN VOICE rule`);
+      assert(src.includes('AVOID AI-CORPUS PHRASES'), `${rel} must carry the AVOID AI-CORPUS PHRASES rule`);
+      assert(src.includes('computeVoiceMarkers'), `${rel} must define computeVoiceMarkers`);
+      assert(src.includes('assessVoicePolish'), `${rel} must define assessVoicePolish`);
+      assert(src.includes('polishVoice'), `${rel} must define polishVoice`);
+      assert(src.includes('voiceRepair'), `${rel} must expose voiceRepair from auto-loop`);
+      // Stock opener suggestions must be gone (they are now AI-corpus-common).
+      assert(!src.includes("Use natural prepositional openers ('In practice,'"), `${rel} must not suggest stock openers`);
+    }
+    // VERSION_LOG v39 lives in store.js (engine) and build_worker.js (worker).
+    const store = fs.readFileSync(path.join(root, 'engine/store.js'), 'utf8');
+    assert(/version: 'v39'/.test(store), 'store.js must carry VERSION_LOG v39');
+    assert(/version: 'v40'/.test(store), 'store.js must carry VERSION_LOG v40');
+    assert(/version: 'v40'/.test(fs.readFileSync(path.join(root, 'build_worker.js'), 'utf8')), 'build_worker.js must carry VERSION_LOG v40');
+    assert(/version: 'v40'/.test(fs.readFileSync(path.join(root, 'worker.js'), 'utf8')), 'worker.js must carry VERSION_LOG v40');
+
+    // 6. UI phase label for the voice pass.
+    const html = fs.readFileSync(path.join(root, 'engine/index.html'), 'utf8');
+    assert(html.includes("voice: 'Adding human voice"), 'UI must have the voice phase label');
+    const wk = fs.readFileSync(path.join(root, 'worker.js'), 'utf8');
+    assert(wk.includes('Adding human voice'), 'compiled worker must embed the voice phase label');
+  });
+
+  await test('Test 16: number-repair sanity guard — rejects prompt echo, format loss, length blow-up (F-01)', () => {
+    const original = '## Plan\n\n- Review notes for 20 minutes\n- Do practice problems\n\nStudy apps track progress.';
+    const pre = 'Study apps track progress, though it varies.\n\n## Plan\n\n- Review notes\n- Do practice problems';
+
+    // 1. Prompt echo: the model pasted its own instructions into the answer.
+    const leaked = 'RULES:\n- Insert each missing number exactly once.\n- Return ONLY the full corrected rewritten text.\n\n' + pre + ' Review notes 20 minutes.';
+    const v1 = assessNumberRepair(original, pre, leaked);
+    assert(v1.applied === false && /leaked/.test(v1.rejectReason), 'prompt echo must be rejected: ' + v1.rejectReason);
+
+    // 2. Format loss: the figure comes back but the list is flattened.
+    const flat = 'Study apps track progress, though it varies. Plan has two parts. Review notes for 20 minutes.';
+    const v2 = assessNumberRepair(original, pre, flat);
+    assert(v2.applied === false && /format/.test(v2.rejectReason), 'lost list must be rejected: ' + v2.rejectReason);
+
+    // 3. Length blow-up: the whole source document is appended back.
+    const dbl = pre + '\n\n' + original + '\n\nThe review takes 20 minutes.';
+    const v3 = assessNumberRepair(original, pre, dbl);
+    assert(v3.applied === false, 'duplicated document must be rejected: ' + v3.rejectReason);
+
+    // 4. A real minimal restore still passes.
+    const good = 'Study apps track progress, though it varies.\n\n## Plan\n\n- Review notes for 20 minutes\n- Do practice problems';
+    const v4 = assessNumberRepair(original, pre, good);
+    assert(v4.applied === true, 'minimal restore must be accepted: ' + v4.rejectReason);
+
+    // 5. The guard ships in every artifact.
+    const root = path.join(__dirname, '..');
+    for (const rel of ['engine/humanizer.js', 'build_worker.js', 'worker.js']) {
+      const src = fs.readFileSync(path.join(root, rel), 'utf8');
+      assert(src.includes('prompt text leaked into candidate'), `${rel} must carry the leak rejection`);
+      assert(src.includes('rejectReason'), `${rel} must return rejectReason`);
+    }
+  });
+
+  await test('Test 17: source-audit coverage — Wikipedia vocabulary + blader staging tells (v40)', () => {
+    const root = path.join(__dirname, '..');
+    const sample = "Here's the thing, the plan works. Honestly? It could potentially work. The team meticulously garnered praise. It aligns with the brief. We took a deep dive. Let that sink in. That is the real win. A tempting approach would be to wait. This article will explain it. The following table shows it. These are intricate, valuable, enduring and bolstered claims.";
+    const { cleaned } = mechanicalClean(sample);
+    const gone = ["here's the thing", 'honestly?', 'could potentially', 'meticulously', 'garnered', 'aligns with', 'deep dive', 'let that sink in', 'that is the real win', 'a tempting approach would be', 'this article will', 'the following table', 'intricate', 'valuable', 'enduring', 'bolstered'];
+    const low = cleaned.toLowerCase();
+    for (const tell of gone) {
+      assert(!low.includes(tell), `"${tell}" must be removed, got: ${cleaned}`);
+    }
+    // Plain-word replacements landed.
+    assert(/carefully/.test(low) && /got praise/.test(low), 'Wikipedia vocabulary must become plain words: ' + cleaned);
+    assert(/close look/.test(low), 'deep dive must become close look');
+    // The two staging formulas exist and carry their source reason.
+    assert(tells.AI_FORMULA_SOURCES.some(f => f.reason === 'Staged run-up (blader/humanizer)'), 'staged run-up formula must exist');
+    assert(tells.AI_FORMULA_SOURCES.some(f => f.reason === 'Arguing with no one (blader/humanizer)'), 'arguing-with-no-one formula must exist');
+    // Rules ship in every artifact.
+    for (const rel of ['engine/humanizer.js', 'build_worker.js', 'worker.js']) {
+      const src = fs.readFileSync(path.join(root, rel), 'utf8');
+      assert(src.includes('NO STAGED RUN-UPS OR CLOSERS'), `${rel} must carry the staged run-up rule`);
+      assert(src.includes('NO ARGUING WITH NO ONE'), `${rel} must carry the arguing-with-no-one rule`);
+      assert(src.includes('NO FORCED TRIADS'), `${rel} must carry the triad rule`);
+      assert(src.includes('NO DECORATIVE FORMATTING'), `${rel} must carry the decorative-formatting rule`);
+      assert(src.includes('PREFER PLAIN GRAMMAR'), `${rel} must carry the plain-grammar rule`);
+    }
+    // The engine reads tells.js at runtime; the builder JSON-inlines it, so the
+    // literal only reaches worker.js.
+    assert(fs.readFileSync(path.join(root, 'engine/tells.js'), 'utf8').includes('Staged run-up (blader/humanizer)'), 'tells.js must carry the new formula tells');
+    assert(fs.readFileSync(path.join(root, 'worker.js'), 'utf8').includes('Staged run-up (blader/humanizer)'), 'worker.js must inline the new formula tells');
+    assert(fs.readFileSync(path.join(root, 'build_worker.js'), 'utf8').includes("require('./engine/tells')"), 'build_worker.js must build from tells.js');
   });
 
   console.log('\nALL DETERMINISTIC UNIT TESTS PASSED.');

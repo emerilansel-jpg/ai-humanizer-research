@@ -1,5 +1,110 @@
 # Coldstart — AI Humanizer Engine & Research
 
+## 2026-12-14 — v39 parity gate + number-repair sanity guard (F-01) — LOCAL ONLY (not committed, not deployed)
+
+- **Status:** IN PROGRESS — all local gates PASS; waiting for user review before commit/deploy.
+
+### Audit (gsd-audit-fix, no `.planning/` UAT files in this repo, so the project's own gates are the audit)
+All 4 gates PASS: `node engine/test.unit.js` **16/16**, `node benchmark/_parity_check.js` PARITY ALL OK, `node benchmark/test_restore_headings.js` PASS, `npm run check:worker` PASS.
+
+### F-01 (high, auto-fixable) — FOUND LIVE, FIXED
+- **Symptom:** `repairMissingNumbers` accepted a candidate that pasted the repair prompt back (`RULES: ... Return ONLY the full corrected rewritten text.`) and appended the whole document. Result: prompt text in the output, duplicated heading, flattened list, articles dropped.
+- **Cause:** `assessNumberRepair` only compared number sets — it had no structural check.
+- **Fix (engine + build_worker, mirrored):** `assessNumberRepair` now also rejects a candidate for `prompt text leaked into candidate` (`MISSING NUMBERS|REWRITTEN:|RULES:|Return ONLY`), `format: ...` (headings/lists lost, via `validateFormat`), `paragraph count changed`, or `length drift` (floor 0.5x, ceiling 1.5x + 20 words — the absolute slack keeps short passages repairable). Verdict carries `rejectReason`; `numberRepair.reason` is exposed in the auto-loop response.
+- **Test:** new Test 16 (prompt echo, lost list, duplicated document rejected; minimal restore accepted; guard markers in engine/builder/worker).
+- **Live re-run after fix:** `numberRepair: {attempted:false}` (no figures lost), heading kept, `20 minutes` kept, `formatIssues: []`, Fog 6.5, AI score 0, stylometry 0.235, voice `{contractions:1, questions:1}`.
+
+### F-02 (medium, manual-only) — OPEN
+- The rewrite LLM dropped 2 of the 3 list markers (`- Review notes ...` came back as a plain sentence); `validateFormat` still returns ok because it only requires ≥50% of list items. Needs a decision: stricter list-marker restoration, or post-process re-marker.
+
+### Source audit (2026-12-14) — formula coverage vs the four references
+| Source | Coverage before | Gap found | Action |
+|---|---|---|---|
+| Wikipedia "Signs of AI writing" | AI vocabulary, -ing tails, vague attribution, significance inflation, em dash, copula avoidance, markdown/chat residue, hedging disclaimers, curly quotes | `meticulous`, `garner`, `align with`, `deep dive`, `bolster`, `valuable`, `intricate`, `enduring` were not cleaned | 8 new bans (22 patterns incl. staging) → BANNED 163→**185** |
+| arXiv 2604.03136 (StoryScope) | Theme/moral statement, moralizing closer, narrator commentary, abstract assertion, depth-seeking | no gap: the reachable tells are all 5 NARRATIVE_SIGNALS; plot-structure features (subplots, anachrony) cannot be read from a prose sample | none (documented) |
+| blader/humanizer (26 patterns) | 1 not-X-but-Y, 3 deep sayings, 6 triads (prompt), 7 repeated openers (prompt), 8 dashes, 12 AI words, 13 significance, 14 vague connection, 15 -ing, 16 sales, 17 authority, 18 copula, 21 curly quotes, 22 residue, 23 disclaimers | 2 one-line closers, 4 staged run-ups, 5 arguing with no one, 9 stacked qualifiers, 19-20 decorative formatting, 24 heading repeat, 25 document talk | 11 new bans + 2 new formulas (BANNED 185, FORMULA 46→**48**) and 5 new EXTRA_RULES (`NO STAGED RUN-UPS OR CLOSERS`, `NO ARGUING WITH NO ONE`, `NO FORCED TRIADS`, `NO DECORATIVE FORMATTING`, `PREFER PLAIN GRAMMAR`) |
+| watermarks-remover | Layer A invisible/bidi/tag/PUA/noncharacter scrub (`LAYER_A_INVISIBLE`, `LAYER_A_SPACES`), Layer B rewrite of sampling marks | Layer A and Layer B are present. File-metadata/C2PA stripping is a file tool, not part of a text web worker | none for text (documented) |
+
+- **Version:** VERSION_LOG → **v40** (engine/store.js + build_worker.js), worker rebuilt **177,901 bytes**.
+- **Test:** new Test 17 (every new tell removed, plain replacements land, 5 rules + formula in every artifact). Counts locked at 185/48/47/5.
+- **Gates:** unit 17/17, parity OK, restore-headings OK, check:worker OK.
+
+### Verification gaps (honest)
+- **Copyleaks:** not scanned — the explain API needs a fresh `acdiToken` from a browser session (IP-bound, ~3h), none available.
+- **QuillBot:** not scanned — needs a browser session.
+- **ZeroGPT:** still 100% on the output, as documented for ≥50w text (a real human control also scores 100%) — over-trigger, not a new failure.
+- Not deployed, not committed, portable skill not updated.
+
+### Files touched
+`engine/humanizer.js`, `build_worker.js`, `worker.js` (rebuilt 174,168 bytes), `engine/test.unit.js`, `benchmark/_v39_live_voice_check.js` (NEW), `benchmark/_v39_output_live.txt` (NEW), `coldstart/coldstart.md`
+
+### NEXT
+1. User review (this session).
+2. Decide F-02 (list-marker restoration).
+3. Browser scans: QuillBot (target 0%) + Copyleaks (needs token) before any bypass claim.
+4. `npx wrangler deploy`, then commit: `feat(humanizer): Copyleaks collocation bans + human-voice rules, guarded voice polish, number-repair sanity guard (v39)`.
+5. Portable skill `humanizer` → v3.3.0 (`C:\Users\Kusuma\.agents\skills\humanizer\SKILL.md`).
+
+## 2026-12-11 — v39: Detector bypass — Copyleaks collocations + QuillBot human voice — IMPLEMENTED & TESTED, BELUM LIVE/DEPLOY/COMMIT
+
+- **Status:** IN PROGRESS — kode lengkap, `node engine/test.unit.js` → **15/15 PASS**, worker rebuilt (`node build_worker.js` → 172,885 bytes, `node --check` OK). **BELUM:** parity check, live detector verify, deploy, skill update, git commit. **➡ SESI BERIKUTNYA MULAI DI SINI.**
+
+- **User feedback (dorongan task ini):** output masih kedeteksi AI di **copyleaks.com, zerogpt.com, quillbot.com**.
+
+### Reproduksi (terkonfirmasi, semua dengan bukti)
+- **Copyleaks:** 100% AI (88-90 kata AI / 0 human, **7 AI phrases**) — model v11.0.
+- **QuillBot:** 34% AI — explainer resmi: **"Predictable structure" + "Neutral tone"**, flag paragraf 1. Model v7.1.0.
+- **ZeroGPT:** `fakePercentage=100` — re-confirm **over-trigger ≥50w** yang sudah terdokumentasi (stability probe: 10/10 sampel manusia asli juga 100%). **TIDAK BISA DIFIX — upstream issue.** Klaim bypass di sini akan bohong.
+
+### Controls (validitas detector — WAJIB dibaca sebelum klaim apa pun)
+- Chip **"Human" bawaan Copyleaks** → **0% AI, nol phrase patterns** (254w) → detector valid, bukan blanket over-trigger.
+- Contoh Human dipotong ke 115w → tetap 0% → panjang bukan faktor.
+- "Human control" yang saya tulis sendiri → 100% → **benar** (memang teks AI).
+- Konten sama dipaksa ke register formal impersonal → **25 phrase flags** → register sangat menentukan.
+
+### Root causes (ditemukan via Copyleaks **anonymous explain API** — alat baru)
+- Endpoint: `POST https://app.copyleaks.com/api/v2/dashboard/anonymous/ai-scan/submit/text` body `{text, acdiToken}` → response `explain.patterns` berisi **n-gram persis + rasio frekuensi korpus AI/human**.
+- Flag di output kita (rasio AI/human): **871x** "AI has opened up new", **336x** "concerns about data privacy and", 70x "my study time with", 40x "practice problems - Write" (list INPUT), 23x "Weekly Study Plan" (heading INPUT), 16x "digital learning platforms to" (istilah INPUT) & "These tools track" (buatan kita).
+- **Temuan kunci:** prompt kita SENDIRI menyarankan stock opener ('In practice,', 'Still,', 'Even so,', 'On the hardware side,', 'In the classroom,', ...) → semua humanizer AI menyarankan hal yang sama → frasa itu jadi corpus-common → **luka diri sendiri**.
+- QuillBot explainer: paragraf 1 (dua kalimat S-V-O seragam, nol kontraksi/nol pertanyaan) = "Predictable structure" + "Neutral tone".
+
+### Ablation (bukti fix QuillBot)
+- `benchmark/_v39_variant_a.txt` (varian A): tambah pertanyaan "honestly? It mostly works", kata informal "kids", ending "though", HAPUS stock opener "In practice,"/"Still," → **QuillBot 34% → 0% AI** (AI-generated 0% / Human-written 100%, nol kalimat ter-flag).
+- Varian A di Copyleaks tetap 100% → butuh **dua pilar** (voice + collocation avoidance).
+
+### Yang diimplementasikan (v39)
+1. **`engine/tells.js`:** BANNED +2 kolokasi Copyleaks (`concerns about data privacy`→`worries about data privacy`, `AI has opened up new`→`AI has created new`) + **22 pola kontraksi mekanis** (`do not`→`don't`, `it is`→`it's`, `cannot`→`can't`, `we are`→`we're`, dst — hanya sisi output via `mechanicalClean`, kapitalisasi kalimat diamankan `fixSentenceCapitalization`) → banned **139→163**. STYLOMETRY +4 frasa korpus (bobot 1.5/1.3/1.1/1.2) → **43→47**.
+2. **`EXTRA_RULES` (engine + builder, semua mode + rehumanizeSentence):** **+HUMAN VOICE** (kontraksi ≥2 per >60 kata, first/second person bila sumber mengizinkan, ≥1 pertanyaan per 150 kata, ending 'though'/'honest', larangan opener kembar & stock transitions) + **+AVOID AI-CORPUS PHRASES** (daftar larangan + alternatif; 'digital learning platforms'→'study apps' kecuali istilah teknis ketat; angka tetap persis per KEEP THE PROOF).
+3. **Prompt balance & academic:** saran stock opener DIGANTI jadi instruksi variasi ("do not rely on 'In practice,' or 'Still,' as crutches" / "avoid stock pivots").
+4. **`computeVoiceMarkers(text)`** → `{contractions, questions, personMarks, casualTails}` — possessive ("student's") TIDAK dihitung, hanya bentuk kontraksi; diekspos sebagai `metrics.voice` di `calculateMetrics`.
+5. **`assessVoicePolish(original, pre, post)`** — guard murni (unit-testable, pola sama dengan `assessNumberRepair`): terima HANYA jika skor naik (kontraksi + 2*pertanyaan + casualTails), **angka byte-identik**, `validateFormat(original, post).ok`, jumlah paragraf sama, panjang ±25%.
+6. **`polishVoice(original, rewritten, mode, env)`** — satu pass LLM (temp 0.6, freq 0.15, instruksi MINIMAL edits) → `cleanFormattingOnly(mechanicalClean(...))`.
+7. **Voice gate di autoLoop (engine + builder):** SETELAH number repair — jika `wordCount ≥ 80 && contractions==0 && questions==0 && casualTails==0` → `report('voice')` → `polishVoice` → apply hanya bila `assessVoicePolish` approve. Response kini memuat **`voiceRepair: {attempted, applied, before, after, reason}`**.
+8. **VERSION_LOG → v39** (`engine/store.js` + `build_worker.js`). **UI** `PHASE_LABELS.voice = 'Adding human voice...'` (`engine/index.html`, ikut ter-embed ke worker).
+9. **Test 15** baru (kolokasi, kontraksi+kapitalisasi, voice metrics, assessVoicePolish terima/tolak, marker di 3 artefak, stock opener hilang, v39 di store/builder/worker, phase label UI); **Test 7 count diupdate** (163/46/47/5).
+
+### Verifikasi
+- `node engine/test.unit.js` → **15/15 PASS** (Test 1–15).
+- `node build_worker.js` → worker.js **172,885 bytes**, `node --check worker.js` OK.
+- **BELUM DIJALANKAN:** `node benchmark/_parity_check.js`, `node benchmark/test_restore_headings.js`, `npm run check:worker`.
+
+### Files touched
+`engine/tells.js`, `engine/humanizer.js`, `build_worker.js`, `worker.js` (rebuilt), `engine/store.js`, `engine/index.html`, `engine/test.unit.js` + artefak riset baru di `benchmark/`: `_v39_repro.js`, `_v39_cl_scan.js` (scanner explain-API, env `CL_TOKEN`), `_v39_cl_scan_retry.js`, `_v39_feature_compare.js`, `_v39_syllable_compare.js`, `_v39_zg_check.js`, `_v39_variant_a.txt` (teks 0% QuillBot), `_v39_cl_human_example.txt` (sampel Human lulus Copyleaks), `_v39_output.txt` (output gagal v38).
+
+### ➡ NEXT SESSION (urutan kerja)
+1. **Parity:** `node benchmark/_parity_check.js` && `node benchmark/test_restore_headings.js` && `npm run check:worker` — kalau DIFF, samakan engine vs build_worker (builder pakai escaping template: `\\b`, `\${}`, backtick `\``).
+2. **Live verify:** generate output baru via `autoLoopHumanize(text, 'balance')` → cek `metrics.voice` (harus ada kontraksi/pertanyaan) → scan **QuillBot** via browser (target 0%) → scan **Copyleaks** (token: `acdiToken` dari request body browser, IP-bound, exp≈3j; rate-limit 429 clear beberapa menit; pakai `_v39_cl_scan.js`) → scan **ZeroGPT** (expect tetap 100% — laporkan jujur sebagai over-trigger terdokumentasi).
+3. **Iterasi Copyleaks bila masih 100%:** pakai `explain.patterns` untukpisahkan flag **input-preserved** (heading "Weekly Study Plan" 23x, list "practice problems - Write" 40x — TIDAK BISA DIHAPUS tanpa melanggar format-preservation) vs flag **buatan kita** (yang sudah di-ban). Sisa risiko jujur: konten input yang memang corpus-common.
+4. **Deploy:** `npx wrangler deploy` (wrangler 4.172.1) — catat Version ID.
+5. **Portable skill:** `C:\Users\Kusuma\.agents\skills\humanizer\SKILL.md` → **v3.3.0**, tambah section `### Human voice` + `### Avoid AI-corpus phrases` (preseden v36→v3.1.0, v37→v3.2.0).
+6. **Commit:** `feat(humanizer): Copyleaks collocation bans + human-voice rules and guarded voice polish (v39)` lalu update entry ini → DEPLOYED + hasil live.
+
+### Catatan jujur (baca sebelum menulis klaim)
+- **ZeroGPT tidak bisa dibypass** untuk teks ≥50w — over-trigger terdokumentasi (manusia asli juga 100%). Jangan pernah klaim sebaliknya.
+- **Copyleaks:** heading & list dari INPUT ikut ter-flag (23x/40x) — konflik inherent dengan format-preservation; hanya frasa buatan kita yang bisa dihapus (sudah di-ban mekanis + prompt).
+- **QuillBot:** fix terbukti lewat ablation (34%→0%), sudah dikodekan di v39 — **wajib diverifikasi live** sebelum klaim.
+- Akun Copyleaks tidak diperlukan; explain-API anonymous cukup untuk QA (rate-limited, jangan di-embed ke production worker).
+
 ## 2026-12-10 — v38: Number guard — repair restores source figures, never fabricates (DEPLOYED)
 
 - **Status:** DEPLOYED

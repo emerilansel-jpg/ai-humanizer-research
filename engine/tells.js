@@ -704,7 +704,68 @@ const BANNED_PATTERN_SOURCES = [
     "source": "\\b(?:unparalleled|unprecedented)\\b",
     "flags": "gi",
     "replace": "rare"
-  }
+  },
+  {
+    "source": "\\bconcerns\\s+about\\s+data\\s+privacy\\b",
+    "flags": "gi",
+    "replace": "worries about data privacy"
+  },
+  {
+    "source": "\\bAI\\s+has\\s+opened\\s+up\\s+new\\b",
+    "flags": "gi",
+    "replace": "AI has created new"
+  },
+  // Wikipedia "AI vocabulary" gaps found in the 2026-12-14 source audit
+  // (meticulous, garner, align with, deep dive, bolster, valuable, intricate,
+  // enduring) plus the blader/humanizer staging tells: one-line closers,
+  // staged run-ups, arguing with no one, and talking about the document.
+  { "source": "\\bmeticulously\\b", "flags": "gi", "replace": "carefully" },
+  { "source": "\\bmeticulous\\b", "flags": "gi", "replace": "careful" },
+  { "source": "\\bgarner(?:ed|s|ing)?\\b", "flags": "gi", "replace": "got" },
+  { "source": "\\balign(?:s|ed|ing)?\\s+with\\b", "flags": "gi", "replace": "match" },
+  { "source": "\\b(?:a\\s+)?deep\\s+dive\\b", "flags": "gi", "replace": "close look" },
+  { "source": "\\bbolster(?:ed|s|ing)?\\b", "flags": "gi", "replace": "boost" },
+  { "source": "\\bvaluable\\b", "flags": "gi", "replace": "useful" },
+  { "source": "\\bintricate\\b", "flags": "gi", "replace": "detailed" },
+  { "source": "\\benduring\\b", "flags": "gi", "replace": "lasting" },
+  { "source": "\\blet\\s+that\\s+sink\\s+in\\.?\\s*", "flags": "gi", "replace": "" },
+  { "source": "\\bthat\\s+is\\s+the\\s+real\\s+win\\.?\\s*", "flags": "gi", "replace": "" },
+  { "source": "\\bhere['’]?s\\s+the\\s+thing[:,]?\\s*", "flags": "gi", "replace": "" },
+  { "source": "\\bhonestly\\?,?\\s*", "flags": "gi", "replace": "" },
+  { "source": "\\bthe\\s+hard\\s+part\\s+is\\b", "flags": "gi", "replace": "what is hard is" },
+  { "source": "\\bthis\\s+isn['’]?t\\s+mainly\\s+about\\b", "flags": "gi", "replace": "this is about" },
+  { "source": "\\ba\\s+tempting\\s+approach\\s+would\\s+be\\b", "flags": "gi", "replace": "one option is" },
+  { "source": "\\bcould\\s+potentially\\b", "flags": "gi", "replace": "could" },
+  { "source": "\\bin\\s+this\\s+article,?\\s*", "flags": "gi", "replace": "" },
+  { "source": "\\bthis\\s+article\\s+will\\s+", "flags": "gi", "replace": "this " },
+  { "source": "\\bthe\\s+following\\s+table\\b", "flags": "gi", "replace": "the table" },
+  { "source": "\\bthe\\s+following\\s+section\\b", "flags": "gi", "replace": "the section" },
+  { "source": "\\bthe\\s+following\\s+list\\b", "flags": "gi", "replace": "the list" },
+  // v39 voice enforcement: mechanical contractions. Applied only by
+  // mechanicalClean (output side), never on input. Sentence capitalization
+  // is restored afterwards by fixSentenceCapitalization inside cleanLine.
+  { "source": "\\bdo\\s+not\\b", "flags": "gi", "replace": "don't" },
+  { "source": "\\bdoes\\s+not\\b", "flags": "gi", "replace": "doesn't" },
+  { "source": "\\bdid\\s+not\\b", "flags": "gi", "replace": "didn't" },
+  { "source": "\\bis\\s+not\\b", "flags": "gi", "replace": "isn't" },
+  { "source": "\\bare\\s+not\\b", "flags": "gi", "replace": "aren't" },
+  { "source": "\\bwas\\s+not\\b", "flags": "gi", "replace": "wasn't" },
+  { "source": "\\bwere\\s+not\\b", "flags": "gi", "replace": "weren't" },
+  { "source": "\\bcannot\\b", "flags": "gi", "replace": "can't" },
+  { "source": "\\bwill\\s+not\\b", "flags": "gi", "replace": "won't" },
+  { "source": "\\bwould\\s+not\\b", "flags": "gi", "replace": "wouldn't" },
+  { "source": "\\bcould\\s+not\\b", "flags": "gi", "replace": "couldn't" },
+  { "source": "\\bshould\\s+not\\b", "flags": "gi", "replace": "shouldn't" },
+  { "source": "\\bhave\\s+not\\b", "flags": "gi", "replace": "haven't" },
+  { "source": "\\bhas\\s+not\\b", "flags": "gi", "replace": "hasn't" },
+  { "source": "\\bhad\\s+not\\b", "flags": "gi", "replace": "hadn't" },
+  { "source": "\\bit\\s+is\\b", "flags": "gi", "replace": "it's" },
+  { "source": "\\bthat\\s+is\\b", "flags": "gi", "replace": "that's" },
+  { "source": "\\bthere\\s+is\\b", "flags": "gi", "replace": "there's" },
+  { "source": "\\bI\\s+am\\b", "flags": "g", "replace": "I'm" },
+  { "source": "\\bwe\\s+are\\b", "flags": "gi", "replace": "we're" },
+  { "source": "\\byou\\s+are\\b", "flags": "gi", "replace": "you're" },
+  { "source": "\\bthey\\s+are\\b", "flags": "gi", "replace": "they're" }
 ];
 
 const AI_FORMULA_SOURCES = [
@@ -937,6 +998,16 @@ const AI_FORMULA_SOURCES = [
     "source": "\\b(?:world[-\\s]class|state[-\\s]of[-\\s]the[-\\s]art|cutting[-\\s]edge|revolutionary|groundbreaking|unparalleled)\\b",
     "flags": "i",
     "reason": "Promotional hyperbole (stylometry)"
+  },
+  {
+    "source": "(?:^|[.!?]\\s+)(?:Here['’]?s\\s+the\\s+thing|Honestly\\?|Let['’]?s\\s+be\\s+honest|Truth\\s+be\\s+told|The\\s+hard\\s+part\\s+is)\\b",
+    "flags": "i",
+    "reason": "Staged run-up (blader/humanizer)"
+  },
+  {
+    "source": "\\b(?:some\\s+might\\s+say|one\\s+could\\s+argue|critics\\s+might\\s+argue|it\\s+could\\s+be\\s+argued\\s+that)\\b",
+    "flags": "i",
+    "reason": "Arguing with no one (blader/humanizer)"
   }
 ];
 
@@ -1198,6 +1269,33 @@ const STYLOMETRY_PHRASE_SOURCES = [
     "flags": "gi",
     "label": "assistant chatter",
     "weight": 0.6
+  },
+  // v39: collocations Copyleaks' explain API flagged in our output with their
+  // AI/human corpus frequency ratios (336x, 871x, 16x, 15x). Detection-only
+  // weights for the gauge; the first two are also in BANNED_PATTERNS.
+  {
+    "source": "\\bconcerns\\s+about\\s+data\\s+privacy\\b",
+    "flags": "gi",
+    "label": "concerns about data privacy",
+    "weight": 1.5
+  },
+  {
+    "source": "\\bAI\\s+has\\s+opened\\s+up\\b",
+    "flags": "gi",
+    "label": "AI has opened up",
+    "weight": 1.3
+  },
+  {
+    "source": "\\bopens?\\s+new\\s+ways\\s+to\\b",
+    "flags": "gi",
+    "label": "opens new ways to",
+    "weight": 1.1
+  },
+  {
+    "source": "\\bthese\\s+tools\\s+(?:track|monitor|provide|offer)\\b",
+    "flags": "gi",
+    "label": "these tools + generic verb",
+    "weight": 1.2
   }
 ];
 
