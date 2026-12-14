@@ -1,5 +1,46 @@
 # Coldstart — AI Humanizer Engine & Research
 
+## 2026-12-14 — v45: why ZeroGPT still says 100%, and the flag-repair pass
+
+- **Status:** code + gates done, live run pending provider recovery.
+- **User report:** the rewrite still scores 100% AI on ZeroGPT; an undetectable.ai sample of under 100 words scores 0%.
+
+### What the live API does (measured, ~40 calls, api.zerogpt.com)
+| Test | Result |
+|---|---|
+| undetectable sample, 56 words | **0%** "Your Text is Human Written" |
+| same sample repeated 4x (224 words) | 0% |
+| same sample + one clean paragraph | **100%** |
+| GEO source, 286 words | 100% (12/12 sentences flagged) |
+| Wikipedia "search engine optimization" summary, 66 words, human-written | **100%** |
+| Darwin 1862, 66 words | 0% |
+| Lincoln Gettysburg, 60 words | 0% |
+| my plain/formal/heavy/semicolon/fragment/second-person variants | 100% on every one |
+| bookish rewrite, same style at 47 / 97 / 130 words | 0% / 51.5% / 63.9% |
+| bookish rewrite, 288 words | 100% |
+| replacing ONE flagged sentence, 130-word doc | **63.9% -> 33.3%** |
+| repeat scans of the same text | identical every time (deterministic) |
+
+**Conclusions**
+1. Length is not the trigger by itself, but at 250+ words the API returns 100% for every text tried, including real human Wikipedia prose. A 100%-clean 300-word document does not seem reachable through style alone.
+2. The user's 0% sample is 56 words and is a cut-off fragment. The same text inside a longer document scores 100%.
+3. Style changes (plain, formal, contractions, nominal, dashes, roughness, typos) move nothing.
+4. The score DOES respond to the API's own per-sentence flags (`h`). That is the only measured lever.
+
+### Change (v45)
+- `repairZeroGptSentences()` — one bounded call, rewrites up to 3 flagged sentences, asks for a JSON array of replacements, and substitutes only sentences that still match verbatim.
+- `parseSentenceReplacements()` — accepts fenced JSON, rejects a wrong count or empty strings.
+- `assessZeroGptRepair()` — rejects a candidate that moves a number, breaks headings/lists/paragraphs, or drifts more than 20% in length.
+- Gated: text ≥ 80 words, live score ≥ 40, `timeLeft() > 30000`. After the edit a fresh scan runs; the change is kept only when the score drops. Response gains `zeroGptRepair {attempted, applied, flagged, before, after, reason}` and `loops.optionalPasses` gains `zerogpt`.
+- Mirrored in `build_worker.js` (escapes doubled), parity list extended, Test 19 added.
+
+### Gates
+unit **19/19**, parity ALL OK, restore-headings PASS, `check:worker` PASS. Worker rebuilt 197,919 bytes.
+
+### Open
+- Live run of the full pipeline with the repair pass: pending (Mimo and PesatRouter were failing all calls in this window).
+- If the rescan does not drop, the pass only costs ~15 s. Keep it bounded at one round.
+
 ## 2026-12-14 — v44: ZeroGPT entry back, score only — DEPLOYED
 
 - **Status:** DONE, gates PASS, committed + pushed + deployed.

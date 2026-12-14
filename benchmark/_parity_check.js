@@ -26,7 +26,7 @@ const bld = fs.readFileSync(path.join(root, 'build_worker.js'), 'utf8');
 const wrk = fs.readFileSync(path.join(root, 'worker.js'), 'utf8');
 
 let fail = 0;
-for (const name of ['detectNonEnglish', 'validateFormat', 'splitBlocksForRewrite', 'computeUniformity', 'scoreQuillbotRisk', 'hasEditableRisk', 'assessDeuniform']) {
+for (const name of ['detectNonEnglish', 'validateFormat', 'splitBlocksForRewrite', 'computeUniformity', 'scoreQuillbotRisk', 'hasEditableRisk', 'assessDeuniform', 'parseSentenceReplacements', 'assessZeroGptRepair']) {
   const e = norm(extract(eng, name));
   const b = norm(extract(bld, name));
   const w = norm(extract(wrk, name));

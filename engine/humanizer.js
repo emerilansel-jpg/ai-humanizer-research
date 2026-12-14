@@ -1376,6 +1376,61 @@ function isZeroGptOvertriggerSuspected(result, text) {
   return false;
 }
 
+// Parse the replacement array a ZeroGPT repair call returns. Models wrap JSON
+// in fences or add a line of prose, so take the outermost array. Returns null
+// when the shape is wrong.
+function parseSentenceReplacements(raw, expected) {
+  if (!raw || typeof raw !== 'string') return null;
+  const start = raw.indexOf('[');
+  const end = raw.lastIndexOf(']');
+  let list = null;
+  if (start >= 0 && end > start) {
+    try { list = JSON.parse(raw.slice(start, end + 1)); } catch (e) { list = null; }
+  }
+  if (!Array.isArray(list)) list = raw.split(/\r?\n/).map(s => s.replace(/^\s*(?:\d+[.)]|[-*])\s*/, '').trim()).filter(Boolean);
+  if (!Array.isArray(list) || list.length !== expected) return null;
+  const out = list.map(s => (typeof s === 'string' ? s.trim().replace(/^["']|["']$/g, '') : ''));
+  return out.every(s => s.length > 0) ? out : null;
+}
+
+// One bounded call that rewrites the sentences the live scan flagged. Returns
+// the patched text plus how many sentences were replaced. A flagged sentence
+// that no longer matches the text is skipped, never guessed at.
+async function repairZeroGptSentences(text, sentences, mode = 'universal') {
+  const list = sentences.map((s, i) => (i + 1) + '. ' + s).join('\n');
+  const systemPrompt = 'You are a line editor. You replace sentences that a detector flagged as machine-written.';
+  const userPrompt = `A detector flagged these sentences as AI-written:\n\n${list}\n\nRewrite each one so it reads like a person typed it.\nRULES:\n- Same meaning, same facts. Copy every number, name and unit exactly.\n- One replacement per sentence, same order. Never merge, split or add.\n- Plain everyday words and active verbs. Natural contractions (it's, don't).\n- No em-dashes. No stock openers (Moreover, Furthermore, Additionally). No 'not only X, but also Y'.\n- Change the shape: use a short statement, a question, or a comma-chained clause instead of the original pattern.\n\nReturn ONLY a JSON array of strings, one per sentence:\n["first replacement", "second replacement"]`;
+  const raw = await callLLM(systemPrompt, userPrompt, 0.8, 0.2);
+  const parsed = parseSentenceReplacements(raw, sentences.length);
+  if (!parsed) return { text, replaced: 0, requested: sentences.length, reason: 'unparseable reply' };
+  let out = text;
+  let replaced = 0;
+  for (let i = 0; i < sentences.length; i++) {
+    const target = sentences[i].trim();
+    if (!target || !parsed[i]) continue;
+    if (out.includes(target)) {
+      out = out.replace(target, parsed[i]);
+      replaced++;
+    }
+  }
+  return { text: out, replaced, requested: sentences.length, reason: null };
+}
+
+// Guard for the ZeroGPT repair: numbers, headings, list items and paragraph
+// count must survive, and the length must stay within 20%.
+function assessZeroGptRepair(original, preText, postText) {
+  if (typeof postText !== 'string' || !postText.trim()) return { applied: false, reason: 'empty candidate' };
+  if (postText === preText) return { applied: false, reason: 'no change' };
+  const fidelity = checkFidelity(original, postText);
+  if (!fidelity.numbersPreserved) return { applied: false, reason: 'numbers changed' };
+  const format = validateFormat(original, postText);
+  if (!format.ok) return { applied: false, reason: 'format changed: ' + format.issues.join('; ') };
+  const preWords = preText.split(/\s+/).filter(Boolean).length || 1;
+  const postWords = postText.split(/\s+/).filter(Boolean).length;
+  if (Math.abs(postWords - preWords) / preWords > 0.2) return { applied: false, reason: 'length drift over 20%' };
+  return { applied: true, reason: null, beforeWords: preWords, afterWords: postWords };
+}
+
 // Live scanner function against official ZeroGPT.com API
 function scanZeroGptLive(text) {
   return new Promise((resolve) => {
@@ -1813,6 +1868,55 @@ async function autoLoopHumanize(rawInput, mode = 'universal', onProgress, option
     }
   }
 
+  // v45 ZeroGPT flag repair: the live scan returns the sentences it flagged.
+  // Measured on the API: replacing one flagged sentence moved 63.9% -> 33.3%,
+  // so one bounded round is worth the call. The candidate is kept only when a
+  // fresh scan scores lower; numbers, headings, lists and paragraphs must
+  // survive assessZeroGptRepair.
+  let zeroGptRepair = { attempted: false, applied: false, flagged: 0, before: null, after: null, reason: null };
+  {
+    const zgWords = currentText.split(/\s+/).filter(Boolean).length;
+    const zgPre = zeroGptScanResult && !zeroGptScanResult.scanFailed ? Number(zeroGptScanResult.fakePercentage) : null;
+    if (zgWords >= 80 && zgPre != null && zgPre >= 40 && timeLeft() > 30000) {
+      report('zerogpt');
+      const fresh = await scanZeroGptLive(currentText);
+      if (fresh && !fresh.scanFailed) zeroGptScanResult = fresh;
+      const flags = (zeroGptScanResult && Array.isArray(zeroGptScanResult.h) ? zeroGptScanResult.h : [])
+        .filter(s => typeof s === 'string' && s.trim().length >= 25 && !/^\s*(?:[-*#]|\*\*)/.test(s))
+        .slice(0, 3);
+      if (flags.length > 0) {
+        zeroGptRepair.attempted = true;
+        zeroGptRepair.flagged = flags.length;
+        zeroGptRepair.before = Math.round(Number(zeroGptScanResult.fakePercentage));
+        loops.optionalPasses.push('zerogpt');
+        try {
+          const cand = await repairZeroGptSentences(text, flags, mode);
+          const verdict = assessZeroGptRepair(text, currentText, cand.text);
+          if (verdict.applied && cand.replaced > 0) {
+            const rescan = await scanZeroGptLive(cand.text);
+            const after = rescan && !rescan.scanFailed ? Math.round(Number(rescan.fakePercentage)) : null;
+            if (after != null && zeroGptRepair.before != null && after < zeroGptRepair.before) {
+              currentText = cand.text;
+              zeroGptScanResult = rescan;
+              zeroGptRepair.applied = true;
+              zeroGptRepair.after = after;
+              console.log('[autoLoop] ZeroGPT repair applied (' + zeroGptRepair.before + ' -> ' + after + ', ' + cand.replaced + ' sentences)');
+            } else {
+              zeroGptRepair.reason = 'rescan not lower: ' + after + '%';
+              console.log('[autoLoop] ZeroGPT repair rejected: ' + zeroGptRepair.reason);
+            }
+          } else {
+            zeroGptRepair.reason = verdict.reason || 'nothing replaced';
+            console.log('[autoLoop] ZeroGPT repair rejected: ' + zeroGptRepair.reason);
+          }
+        } catch (err) {
+          zeroGptRepair.error = err.message;
+          console.warn('[autoLoop] ZeroGPT repair failed: ' + err.message);
+        }
+      }
+    }
+  }
+
   // v39 voice gate: if the passage still has zero voice markers (the exact
   // "neutral tone" QuillBot flagged), run ONE guarded polish pass.
   // assessVoicePolish rejects any candidate that changes a number, heading,
@@ -1922,6 +2026,7 @@ async function autoLoopHumanize(rawInput, mode = 'universal', onProgress, option
     fidelity,
     numberRepair,
     uniformityRepair,
+    zeroGptRepair,
     voiceRepair,
     loops: loopSummary,
     retryTries: retries,
@@ -1947,6 +2052,9 @@ module.exports = {
   scoreQuillbotRisk,
   hasEditableRisk,
   assessDeuniform,
+  parseSentenceReplacements,
+  repairZeroGptSentences,
+  assessZeroGptRepair,
   deuniformText,
   assessVoicePolish,
   polishVoice,

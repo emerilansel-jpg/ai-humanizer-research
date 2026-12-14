@@ -13,6 +13,8 @@ const {
   scoreQuillbotRisk,
   hasEditableRisk,
   assessDeuniform,
+  parseSentenceReplacements,
+  assessZeroGptRepair,
   assessVoicePolish,
   countSyllables,
   analyzeSentences,
@@ -458,6 +460,31 @@ function test(name, fn) {
     assert(/version: 'v42'/.test(fs.readFileSync(path.join(root, 'build_worker.js'), 'utf8')), 'build_worker.js must carry VERSION_LOG v42');
     assert(/version: 'v42'/.test(wk), 'worker.js must carry VERSION_LOG v42');
     assert(/version: 'v43'/.test(wk), 'worker.js must carry VERSION_LOG v43');
+  });
+
+  await test('Test 19: ZeroGPT flag repair (v45)', async () => {
+    const root = path.join(__dirname, '..');
+    // 1. The repair call and its guard live in the engine, builder and worker.
+    for (const rel of ['engine/humanizer.js', 'build_worker.js', 'worker.js']) {
+      const src = fs.readFileSync(path.join(root, rel), 'utf8');
+      assert(src.includes('repairZeroGptSentences'), `${rel} must define the ZeroGPT sentence repair`);
+      assert(src.includes('assessZeroGptRepair'), `${rel} must guard the ZeroGPT repair`);
+      assert(src.includes('ZeroGPT repair applied'), `${rel} must log an applied ZeroGPT repair`);
+    }
+
+    // 2. The reply parser accepts a fenced array and rejects a wrong count.
+    assert.deepStrictEqual(parseSentenceReplacements('["a", "b"]', 2), ['a', 'b']);
+    assert.deepStrictEqual(parseSentenceReplacements('Here is the list:\n```json\n["one",\n "two"]\n```', 2), ['one', 'two']);
+    assert.strictEqual(parseSentenceReplacements('["a"]', 2), null, 'wrong count must be rejected');
+    assert.strictEqual(parseSentenceReplacements('', 1), null, 'empty reply must be rejected');
+
+    // 3. The guard keeps facts. A moved number or an identical text is rejected.
+    const pre = 'GEO keeps 40 words ready. The page has 12 sections for readers.';
+    const movedNumber = 'GEO keeps 41 words ready. The page has 12 sections for readers.';
+    const edited = 'GEO keeps 40 words ready. The page now has 12 sections for readers.';
+    assert.strictEqual(assessZeroGptRepair(pre, pre, movedNumber).applied, false, 'number change must be rejected');
+    assert.strictEqual(assessZeroGptRepair(pre, pre, pre).applied, false, 'no-op must be rejected');
+    assert.strictEqual(assessZeroGptRepair(pre, pre, edited).applied, true, 'a safe edit must pass');
   });
 
   console.log('\nALL DETERMINISTIC UNIT TESTS PASSED.');
