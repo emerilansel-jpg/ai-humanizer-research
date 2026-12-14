@@ -426,12 +426,15 @@ function test(name, fn) {
       assert(src.includes('Break predictable structure'), `${rel} must tell the rhythm pass to break stock list frames`);
     }
 
-    // 3. The ZeroGPT warning is gone from the UI and the compiled worker.
+    // 3. The ZeroGPT entry is back, score only: no icon, no verdict text.
     const html = fs.readFileSync(path.join(root, 'engine/index.html'), 'utf8');
-    assert(!html.includes('det_zerogpt'), 'UI must not render a ZeroGPT badge');
+    assert(html.includes('det_zerogpt'), 'UI must render the ZeroGPT badge');
+    assert(html.includes("setBadge('det_zerogpt', d.zerogpt, zgText)"), 'ZeroGPT badge must show the score only');
+    assert(!html.includes('zgLabel') && !html.includes('zg.feedback'), 'ZeroGPT badge must not render verdict text');
     assert(!html.includes('zeroGptScore'), 'UI must not let live ZeroGPT drive the gauge');
     const wk = fs.readFileSync(path.join(root, 'worker.js'), 'utf8');
-    assert(!wk.includes('det_zerogpt'), 'compiled worker must not render a ZeroGPT badge');
+    assert(wk.includes('det_zerogpt'), 'compiled worker must render the ZeroGPT badge');
+    assert(!wk.includes('zgLabel'), 'compiled worker must not render ZeroGPT verdict text');
 
     // 4. The rhythm gate fires only on signals the pass can change: a risk
     //    built on source-owned structure (bold labels, colon lead-in) cannot

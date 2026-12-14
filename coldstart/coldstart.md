@@ -1,5 +1,11 @@
 # Coldstart — AI Humanizer Engine & Research
 
+## 2026-12-14 — v44: ZeroGPT entry back, score only
+
+- The user wants the ZeroGPT row visible but minimal: `100% AI`, no `⚠`, no "Your Text is AI/GPT Generated" feedback text.
+- `engine/index.html`: badge row restored; render is `setBadge('det_zerogpt', d.zerogpt, zgText)` where `zgText` is the score, with ` AI` appended when the value is a bare percentage. The gauge still uses the local estimator only (`zeroGptScore` is not read).
+- Test 18 now asserts the badge exists, shows the score only, and never renders `zgLabel` or `zg.feedback`.
+
 ## 2026-12-14 — v43: audit-fix on v42 (4 findings)
 
 - **Status:** FIXED, gates PASS, committed + deployed + pushed.

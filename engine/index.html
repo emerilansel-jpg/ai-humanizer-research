@@ -212,6 +212,7 @@
 
       <div class="detector-badges" id="badgesContainer">
         <div class="badge-item"><div class="badge-name">Turnitin</div><div class="badge-status pass" id="det_turnitin">0% AI</div></div>
+        <div class="badge-item"><div class="badge-name">ZeroGPT</div><div class="badge-status pass" id="det_zerogpt">0% AI</div></div>
         <div class="badge-item"><div class="badge-name">GPTZero</div><div class="badge-status pass" id="det_gptzero">0%</div></div>
         <div class="badge-item"><div class="badge-name">CopyLeaks</div><div class="badge-status pass" id="det_copyleaks">✓ Human</div></div>
         <div class="badge-item"><div class="badge-name">Writer</div><div class="badge-status pass" id="det_writer">✓ Pass</div></div>
@@ -373,6 +374,10 @@
       };
 
       setBadge('det_turnitin', d.turnitin, d.turnitin.passed ? '✓ ' + d.turnitin.score : '⚠ ' + d.turnitin.score);
+      // ZeroGPT: score only (e.g. "100% AI"). No icon and no verdict text.
+      var zgText = String(d.zerogpt.score || '');
+      if (/^\d+%$/.test(zgText)) zgText += ' AI';
+      setBadge('det_zerogpt', d.zerogpt, zgText);
       setBadge('det_gptzero', d.gptzero, d.gptzero.passed ? '✓ ' + d.gptzero.score : '⚠ ' + d.gptzero.score);
       setBadge('det_copyleaks', d.copyleaks, d.copyleaks.passed ? '✓ Human' : '⚠ AI');
       setBadge('det_writer', d.writer, d.writer.passed ? '✓ Pass' : '⚠ Flagged');
