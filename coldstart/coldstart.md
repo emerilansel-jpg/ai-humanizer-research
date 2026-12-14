@@ -2,7 +2,7 @@
 
 ## 2026-12-14 — v46: fewer loops, ZeroGPT score is advisory again
 
-- **Status:** code + gates done. Live run not re-tested (providers failed in the v45 window).
+- **Status:** shipped. Commit `049ddc9`, pushed to `main`, deployed.
 - **Decision:** the user asked to stop treating ZeroGPT as the absolute scorer and to cut loop count without losing effect.
 
 ### Loop count, before and after (300-word text, one pass-1 call)
@@ -34,6 +34,17 @@
 
 ### Gates
 unit **19/19**, parity ALL OK, restore-headings PASS, `check:worker` PASS. Worker rebuilt 197,623 bytes.
+
+### Deploy
+- Commit `049ddc9`. Push: `7f8333a..049ddc9 main -> main`.
+- Deploy used `npx --yes wrangler deploy`. `npm run deploy` failed: `wrangler` is not on the PATH in this shell. Wrangler 4.173.1, upload 182.82 KiB (gzip 48.19 KiB).
+- Version ID `ec5a4696-9a94-4a98-bd26-a71ac7a728d2`. Routes: `ai-humanizer.emerilansel.workers.dev`, `jdpwriter.com/humanizer*`, `jdpwriter.com/api/humanizer*`.
+- Live checks: `jdpwriter.com/humanizer` returns 200. `jdpwriter.com/api/humanizer/version-log` returns 200 and lists v46.
+- The version log lives at `/api/version-log` and `/api/humanizer/version-log` in `worker.js`. `/api/versions` is not a route.
+
+### Open
+- No live rewrite run in this window. Check `loops.totalCalls` (expect 3-5 on a 300-word text) and the ZeroGPT number on a real run.
+- If a 6-sentence batch reply often fails to parse, lower the cap to 4. The retry already costs only one extra call.
 
 ## 2026-12-14 — v45: why ZeroGPT still says 100%, and the flag-repair pass
 
