@@ -220,6 +220,7 @@
         <div class="badge-item"><div class="badge-name">Google SynthID</div><div class="badge-status pass" id="det_synthid">✓ Clean (0%)</div></div>
         <div class="badge-item"><div class="badge-name">ChatGPT Watermark</div><div class="badge-status pass" id="det_chatgpt_wm">✓ Clean (0%)</div></div>
         <div class="badge-item"><div class="badge-name">Claude Detector</div><div class="badge-status pass" id="det_claude_det">✓ Clean (0%)</div></div>
+        <div class="badge-item"><div class="badge-name">QuillBot (estimate)</div><div class="badge-status pass" id="det_quillbot">✓ Clean (0%)</div></div>
       </div>
     </div>
   </div>
@@ -386,6 +387,7 @@
       if (d.synthid) setBadge('det_synthid', d.synthid, d.synthid.score);
       if (d.chatgpt_wm) setBadge('det_chatgpt_wm', d.chatgpt_wm, d.chatgpt_wm.score);
       if (d.claude_det) setBadge('det_claude_det', d.claude_det, d.claude_det.score);
+      if (d.quillbot) setBadge('det_quillbot', d.quillbot, d.quillbot.score);
     }
 
     function renderHeatmapGrouped(evalData) {
@@ -484,6 +486,7 @@
         fix: 'Fixing flagged sentences',
         verify: 'Re-verifying...',
         repair: 'Restoring missing figures...',
+        rhythm: 'Varying sentence rhythm...',
         voice: 'Adding human voice...',
         finalize: 'Finalizing output...'
       };

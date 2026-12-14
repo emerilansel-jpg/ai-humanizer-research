@@ -392,6 +392,122 @@ function computeStylometry(text) {
   };
 }
 
+// QuillBot-style uniformity profile. QuillBot's detector flagged our own
+// output at 39% AI; its strongest inputs are predictable cadence signals:
+// even sentence lengths, repeated openers, recycled 3-word phrases, and a
+// flat neutral tone. This measures those four signals locally so the
+// auto-loop can repair them without guessing. Gauge only, not a verdict.
+function computeUniformity(text) {
+  const sents = (text.match(/[^.!?]+[.!?]+/g) || [])
+    .map(s => s.trim())
+    .filter(s => s.split(/\s+/).filter(Boolean).length > 1);
+  const lens = sents.map(s => s.split(/\s+/).filter(Boolean).length);
+  const n = lens.length;
+  const mean = n ? lens.reduce((a, b) => a + b, 0) / n : 0;
+  const variance = n > 1 ? lens.reduce((acc, l) => acc + Math.pow(l - mean, 2), 0) / (n - 1) : 0;
+  const cv = mean > 0 ? Math.sqrt(variance) / mean : 0;
+  const shortRatio = n ? lens.filter(l => l <= 7).length / n : 0;
+  const longRatio = n ? lens.filter(l => l >= 22).length / n : 0;
+
+  const firstWords = sents.map(s => (s.toLowerCase().match(/[a-z']+/) || [''])[0]);
+  let backToBack = 0;
+  for (let i = 1; i < firstWords.length; i++) {
+    if (firstWords[i] && firstWords[i] === firstWords[i - 1]) backToBack++;
+  }
+  const counts = new Map();
+  for (const w of firstWords) if (w) counts.set(w, (counts.get(w) || 0) + 1);
+  const maxOpenerReuse = counts.size ? Math.max(...counts.values()) : 0;
+
+  const words = (text.toLowerCase().match(/[a-z0-9']+/g) || []);
+  const shingles = new Map();
+  for (let i = 0; i + 2 < words.length; i++) {
+    const k = words[i] + ' ' + words[i + 1] + ' ' + words[i + 2];
+    shingles.set(k, (shingles.get(k) || 0) + 1);
+  }
+  let repeated = 0;
+  for (const v of shingles.values()) if (v > 1) repeated += v - 1;
+  const repeatTrigramRatio = shingles.size ? repeated / shingles.size : 0;
+
+  // Contraction forms only: "student's" is a possessive, not a contraction.
+  const contractions = (text.match(/\b(?:[\w]+n't|[\w]+'(?:re|ve|ll|d|m)|(?:it|that|there|what|who|how|he|she|let|here|this)'s)\b/gi) || []).length;
+
+  return {
+    sentenceCount: n,
+    meanLength: Number(mean.toFixed(1)),
+    cv: Number(cv.toFixed(3)),
+    shortRatio: Number(shortRatio.toFixed(2)),
+    longRatio: Number(longRatio.toFixed(2)),
+    openerRepeatRatio: n > 1 ? Number((backToBack / (n - 1)).toFixed(2)) : 0,
+    maxOpenerReuse,
+    repeatTrigramRatio: Number(repeatTrigramRatio.toFixed(3)),
+    contractions
+  };
+}
+
+// 0..100 risk estimate built from computeUniformity. Pass mark is 25.
+function scoreQuillbotRisk(text) {
+  const u = computeUniformity(text);
+  const reasons = [];
+  let score = 0;
+  if (u.sentenceCount >= 4) {
+    if (u.cv < 0.3) { score += 30; reasons.push('flat sentence rhythm (CV ' + u.cv + ')'); }
+    else if (u.cv < 0.4) { score += 18; reasons.push('low sentence variation (CV ' + u.cv + ')'); }
+    if (u.shortRatio < 0.1) { score += 14; reasons.push('no short punch sentences'); }
+    if (u.longRatio < 0.04) { score += 8; reasons.push('no long flowing sentence'); }
+  }
+  if (u.openerRepeatRatio > 0.15) { score += 16; reasons.push('repeated sentence openers'); }
+  else if (u.openerRepeatRatio > 0) { score += 8; reasons.push('back-to-back same opener'); }
+  if (u.maxOpenerReuse >= 3 && u.sentenceCount >= 5) { score += 8; reasons.push('one opener reused ' + u.maxOpenerReuse + ' times'); }
+  if (u.repeatTrigramRatio > 0.04) { score += 16; reasons.push('recycled phrases'); }
+  else if (u.repeatTrigramRatio > 0.02) { score += 8; reasons.push('some recycled phrases'); }
+  const wc = (text.match(/\b[\w'-]+\b/g) || []).length;
+  if (wc >= 80 && u.contractions === 0) { score += 8; reasons.push('no contractions'); }
+  score = Math.min(100, Math.max(0, Math.round(score)));
+  return Object.assign({ score, reasons, tier: score >= 60 ? 'high' : (score >= 25 ? 'medium' : 'low') }, u);
+}
+
+// Guard for the rhythm pass: accept a candidate only when it lowers the
+// uniformity risk, keeps every number, heading, list, and paragraph, and
+// moves the word count by no more than 30%.
+function assessDeuniform(original, preText, postText) {
+  if (!postText || postText.trim().length < 50) return { applied: false, reason: 'empty candidate' };
+  const nums = (s) => (s.match(/\d+(?:\.\d+)?/g) || []).sort().join('|');
+  if (nums(preText) !== nums(postText)) return { applied: false, reason: 'numbers changed' };
+  const fmt = validateFormat(original, postText);
+  if (!fmt.ok) return { applied: false, reason: 'format: ' + fmt.issues.join('; ') };
+  // validateFormat tolerates losing half the list items; a rhythm edit must
+  // keep every one of them.
+  const lists = (s) => (s.match(/^[-*]\s|^\d+\.\s/gm) || []).length;
+  if (lists(preText) !== lists(postText)) return { applied: false, reason: 'list items changed' };
+  const paras = (s) => s.split(/\r?\n\s*\r?\n/).filter(p => p.trim()).length;
+  if (paras(preText) !== paras(postText)) return { applied: false, reason: 'paragraph count changed' };
+  const wc = (s) => s.split(/\s+/).filter(Boolean).length;
+  const preW = wc(preText), postW = wc(postText);
+  if (postW < preW * 0.7 || postW > preW * 1.3) return { applied: false, reason: 'length drift ' + preW + '->' + postW };
+  const before = scoreQuillbotRisk(preText).score;
+  const after = scoreQuillbotRisk(postText).score;
+  if (after > before - 6) return { applied: false, reason: 'no rhythm gain (' + before + '->' + after + ')' };
+  return { applied: true, before, after, gained: before - after };
+}
+
+// One guarded LLM pass that only varies rhythm: sentence lengths, openers,
+// and repeated phrases. Facts, numbers, and layout must not move.
+async function deuniformText(original, rewritten, mode = 'universal', env = {}) {
+  const numParagraphs = rewritten.split(/\r?\n\s*\r?\n/).filter(p => p.trim()).length || 1;
+  const systemPrompt = 'You are a copy editor who fixes machine-flat rhythm without changing meaning, facts, or structure.';
+  const userPrompt = `The text below still reads machine-flat: many sentences have a similar length, some openers repeat, and a few phrases come back. Fix ONLY the rhythm:
+- Mix sentence lengths: some 2-6 words, some 8-16, and one 22-30 word sentence where the content fits.
+- Change the first word of any sentence that opens like the one before it.
+- Rewrite a repeated phrase the second time it appears.
+- Do NOT add or remove facts. Do NOT change any number, name, heading, list marker, or paragraph break. Keep exactly ${numParagraphs} paragraph(s) separated by blank lines.
+- Keep the same meaning and the same 8th-grade reading level. Return ONLY the revised text.
+
+TEXT:
+${rewritten}`;
+  const raw = await callLLM(systemPrompt, userPrompt, 0.8, 0.2, env, { fast: true });
+  return cleanFormattingOnly(mechanicalClean(String(raw || '').trim()).cleaned);
+}
+
 // Sentence Heatmap Classifier calibrated against Turnitin & ZeroGPT
 function analyzeSentences(text) {
   const rawParagraphs = text.split(/\r?\n\s*\r?\n/).filter(p => p.trim().length > 0);
@@ -692,7 +808,7 @@ RULES:
 - Do not change any other wording, sentence order, paragraph breaks, headings, or list markers.
 - Return ONLY the full corrected rewritten text.`;
 
-  const raw = await callLLM(systemPrompt, userPrompt, 0.2, 0, env);
+  const raw = await callLLM(systemPrompt, userPrompt, 0.2, 0, env, { fast: true });
   const candidate = cleanFormattingOnly(String(raw || '').trim());
   const verdict = assessNumberRepair(original, rewritten, candidate);
   if (!verdict.applied) {
@@ -753,7 +869,7 @@ async function polishVoice(original, rewritten, mode = 'universal', env = {}) {
 
 TEXT:
 ${rewritten}`;
-  const raw = await callLLM(systemPrompt, userPrompt, 0.6, 0.15, env);
+  const raw = await callLLM(systemPrompt, userPrompt, 0.6, 0.15, env, { fast: true });
   const candidate = cleanFormattingOnly(mechanicalClean(String(raw || '').trim()).cleaned);
   return candidate;
 }
@@ -852,23 +968,28 @@ function getMimoCredentials() {
   return null;
 }
 
-async function callLLM(systemPrompt, userPrompt, temperature = 0.82, freqPenalty = 0.22) {
-  // Provider chain: Mimo (primary) -> PesatRouter (fallback).
-  const providers = [];
-
-  const mimo = getMimoCredentials();
-  if (mimo && mimo.apiKey) {
-    providers.push({ baseURL: mimo.baseURL, apiKey: mimo.apiKey, models: [mimo.model], pinIp: null });
-  }
-
+async function callLLM(systemPrompt, userPrompt, temperature = 0.82, freqPenalty = 0.22, env = {}, opts = {}) {
+  // Rewriting uses mimo-v2.6-flash first and alone. PesatRouter answers only
+  // when Mimo returns nothing or errors, so a run never dies.
+  // Small guarded edit passes (rhythm, voice, number restore) pass opts.fast
+  // and skip the slow first token of Mimo.
   const creds = getCredentials();
-  if (creds.apiKey) {
-    // Prefer pesat-pro for rewrite quality; flash/lite as fallbacks.
-    const envModel = (creds.model || process.env.PESATROUTER_MODEL || '').trim();
-    const defaultModels = ['pesat-pro', 'pesat-flash', 'pesat-lite'];
-    const models = envModel ? [envModel, ...defaultModels.filter(m => m !== envModel)] : defaultModels;
-    providers.push({ baseURL: creds.baseURL, apiKey: creds.apiKey, models, pinIp: '104.21.80.151' });
-  }
+  const pesatProvider = creds.apiKey
+    ? {
+        baseURL: creds.baseURL,
+        apiKey: creds.apiKey,
+        models: ['pesat-pro', 'pesat-flash'],
+        pinIp: '104.21.80.151'
+      }
+    : null;
+  const mimo = getMimoCredentials();
+  const mimoProvider = (mimo && mimo.apiKey)
+    ? { baseURL: mimo.baseURL, apiKey: mimo.apiKey, models: [mimo.model], pinIp: null }
+    : null;
+  const providers = (opts.fast
+    ? [pesatProvider]                 // light edits: fast model only
+    : [mimoProvider, pesatProvider])  // the rewrite: Mimo first
+    .filter(Boolean);
 
   if (!providers.length) {
     throw new Error('No LLM API key configured (MIMO_API_KEY / PESATROUTER_API_KEY).');
@@ -876,7 +997,10 @@ async function callLLM(systemPrompt, userPrompt, temperature = 0.82, freqPenalty
 
   let lastErr = null;
 
-  for (let attempt = 0; attempt < 2; attempt++) {
+  // One pass only. A failing call already costs a full timeout, and the
+  // chunk loop retries the whole rewrite once, so a second inner pass just
+  // doubles the worst-case wait.
+  for (let attempt = 0; attempt < 1; attempt++) {
     for (const provider of providers) {
       for (const model of provider.models) {
         try {
@@ -890,10 +1014,18 @@ async function callLLM(systemPrompt, userPrompt, temperature = 0.82, freqPenalty
             frequency_penalty: freqPenalty,
             presence_penalty: 0.15,
             max_tokens: Math.max(
-              700,
-              Math.min(4096, Math.ceil(textTokens(systemPrompt, userPrompt) * 1.5) + 300)
+              900,
+              Math.min(8192, Math.ceil(textTokens(systemPrompt, userPrompt) * 1.6) + 400)
             )
           });
+
+          // Hard deadline. The socket timeout fires only on silence, so a
+          // provider that trickles or thinks for two minutes held the whole
+          // run (a 101-word rewrite once waited 109 s). Short prompts get
+          // 20 s, long ones up to 45 s.
+          const deadlineMs = opts.fast
+            ? 18000
+            : Math.max(25000, Math.min(60000, 12000 + Math.ceil(textTokens(systemPrompt, userPrompt)) * 8));
 
           return await new Promise((resolve, reject) => {
             const url = new URL(chatCompletionsUrl(provider.baseURL));
@@ -908,11 +1040,12 @@ async function callLLM(systemPrompt, userPrompt, temperature = 0.82, freqPenalty
               },
               servername: url.hostname,
               ...(provider.pinIp ? { lookup: safeLookup(provider.pinIp) } : {}),
-              timeout: 60000
+              timeout: deadlineMs
             }, (res) => {
               let data = '';
               res.on('data', chunk => data += chunk);
               res.on('end', () => {
+                clearTimeout(hard);
                 try {
                   const parsed = JSON.parse(data);
                   let content = parsed.choices?.[0]?.message?.content?.trim() || '';
@@ -928,9 +1061,14 @@ async function callLLM(systemPrompt, userPrompt, temperature = 0.82, freqPenalty
               });
             });
 
-            req.on('error', reject);
+            const hard = setTimeout(() => {
+              req.destroy();
+              reject(new Error('Deadline on ' + model));
+            }, deadlineMs);
+            req.on('error', (e) => { clearTimeout(hard); reject(e); });
             req.on('timeout', () => {
               req.destroy();
+              clearTimeout(hard);
               reject(new Error('Timeout on ' + model));
             });
             req.write(payload);
@@ -989,12 +1127,14 @@ ADDITIONAL TELL-SIGN RULES (apply to every passage):
 - NO STAGED RUN-UPS OR CLOSERS (blader/humanizer): never open with 'Here's the thing', 'Honestly?', 'Let's be honest', 'Truth be told', or 'The hard part is'. Never close a paragraph with 'Let that sink in', 'That is the real win', or 'This shows the importance of'. State the point, then stop on the last concrete fact.
 - NO ARGUING WITH NO ONE: drop objections nobody raised ('this isn't mainly about X', 'a tempting approach would be'), and do not invent options the source never compares.
 - NO FORCED TRIADS: use the number of items the meaning needs. Do not pad a list to three items, and do not turn two facts into a three-part flourish.
+- BREAK THE CADENCE MODEL (QuillBot + GPTZero): four sentences of similar length in a row is the strongest AI signal. Mix 2-6, 8-16 and one 22-30 word sentence per paragraph. Never start two sentences with the same word or the same subject. Never reuse a 3-word phrase more than once.
+- KEEP THE LENGTH: rewrite at the same length as the input, within 10%. Keep every point, example, and step. Never summarize, compress, merge, or drop content, and keep the sentence count close to the source.
 - NO DECORATIVE FORMATTING: no bold for decoration, no emoji or arrows inside headings, no ALL-CAPS heading words. Use sentence case for headings and plain punctuation quotes.
 - PREFER PLAIN GRAMMAR: 'is/are/has' beats 'serves as', 'features', 'offers', 'boasts'. 'wrote', 'used', 'tried', 'died' beat 'authored', 'utilized', 'attempted', 'passed away'. Do not write about the document ('this article will discuss', 'the following table') - describe the subject itself. Do not repeat the heading in the first sentence under it.
 `;
 
 // Pass 1: High-Speed Mode-Adaptive Neural Reconstruction (Superhumanizer Architecture)
-function runPass1Rewrite(text, mode = 'universal', purpose = 'general', readability = 'standard') {
+function runPass1Rewrite(text, mode = 'universal', purpose = 'general', readability = 'standard', extraNote = '') {
   const numParagraphs = text.split(/\r?\n\s*\r?\n/).filter(p => p.trim().length > 0).length || 1;
   const styleInstruction = getPurposeReadabilityInstruction(purpose, readability);
 
@@ -1015,9 +1155,9 @@ DOCUMENT FORMAT & HEADING PRESERVATION:
 
 CORE BALANCED RULES (OPTIMIZED FOR ALL DETECTORS):
 1. DYNAMIC BURSTINESS & SENTENCE PACING (BEATS ZEROGPT & SYNTHID):
-   - Strict sentence length ceiling: keep sentences between 5 and 18 words. Break any clause longer than 20 words into two natural sentences.
-   - Mix short 3-6 word punchy statements with 14-18 word compound sentences connected with natural conjunctions (', and', ', but', ', so').
-   - High burstiness target (> 5.5): alternate cadence constantly to break statistical token n-gram probability chains (eradicating Google SynthID hash chains).
+   - VARY LENGTH HARD: there is no fixed ceiling. Mix 2-6 word punchy sentences, 8-16 word working sentences, and one 22-32 word flowing sentence per paragraph. Never write four sentences of similar length in a row.
+   - Mix short punchy statements with longer compound sentences connected with natural conjunctions (', and', ', but', ', so').
+   - High burstiness target (> 5.5): alternate cadence constantly to break statistical token n-gram chains and the QuillBot cadence model.
 2. NATURAL HUMAN VOCABULARY (BEATS CHATGPT WATERMARK & ROBERTA):
    - Replace abstract nominalizations with concrete nouns and active verbs.
    - Do NOT use repetitive templates like "Actors use X to Y". State events directly.
@@ -1055,8 +1195,8 @@ In research labs, students and faculty use generative models to sort through sta
 
 CORE RULES:
 1. STRICT SENTENCE CEILING & DYNAMIC BURSTINESS:
-   - Keep sentences between 6 and 18 words. Break up any clause longer than 20 words into two natural sentences.
-   - Mix short 4-7 word punchy assertions with fluid 14-18 word explanations to guarantee high burstiness (> 5.0).
+   - VARY LENGTH HARD: mix 3-7 word assertions, 9-16 word explanations, and one 22-30 word flowing sentence per paragraph. Never write four sentences of similar length in a row.
+   - High burstiness (> 5.0) comes from that mix, not from a run of medium sentences.
    - BAN THE SYNTHETIC "USE X TO Y" TEMPLATE: Do NOT repeatedly write "Actors use/rely on X to Y and Z" ('Advisors rely on software to catch...', 'Faculty use models to sort...'). State what happens directly with varied sentence structures.
    - Mix short 5-9 word statements with fluid 14-18 word compound sentences connected naturally with ', and', ', but', or ', so'.
    - NEVER write consecutive sentences that start with the same grammatical structure or generic plural subjects ('Universities...', 'Professors...', 'Teachers...', 'Students...').
@@ -1094,7 +1234,7 @@ CRITICAL RULES FOR ZEROGPT BYPASS:
    - Use either first-person experience ('I tossed and turned for twenty minutes before climbing out of bed...') or direct situational description ('Clinical sleep rules enforce a strict twenty-minute cutoff. Sleepers get out of bed immediately...').
    - Anchor to concrete nouns: alarm clock, mattress, living room chair, dim lamp, paperback.
 3. HIGH BURSTINESS:
-   - Mix punchy 3-5 word sentences with natural 12-18 word sentences.
+   - Mix punchy 2-6 word sentences, 9-16 word sentences, and one 22-30 word sentence per paragraph. Never four similar lengths in a row.
 4. ABSOLUTE BANS:
    - ZERO em-dashes (—). ZERO participial -ing tails (', highlighting...', ', allowing...').
    - Keep all facts, numbers (20 minutes), and core logic 100% accurate.
@@ -1118,8 +1258,8 @@ EXACT DOCUMENT FORMAT & HEADING PRESERVATION:
 - LANGUAGE: Output MUST be 100% English. If the input is Indonesian or mixed-language, translate to English first, then rewrite. Never leave any non-English words in the output.
 
 SUPERHUMANIZER BLUEPRINT RULES (0% ZEROGPT & PASS TURNITIN):
-1. STRICT SENTENCE CEILING & DYNAMIC BURSTINESS:
-   - Keep sentences between 6 and 18 words. Break up any thought longer than 20 words into two natural sentences.
+1. DYNAMIC BURSTINESS (NO FIXED CEILING):
+   - Mix 2-6 word sentences, 8-16 word sentences, and one 22-30 word sentence per paragraph. Never four sentences of similar length in a row.
    - Avoid overlong clause chains connected with multiple prepositions or conjunctions ('because you should...', 'so you risk...').
 2. VIVID SENSORY IDIOMS & PHRASAL VERBS:
    - Use direct, physical actions: 'crack open the curtains/blinds', 'isn\\'t the culprit', 'the grid is out', 'snaps into place', 'float midway', 'pull too much juice', 'free up phone lines'.
@@ -1145,7 +1285,7 @@ Respond ONLY with the rewritten text:`;
   // Inject shared Wikipedia/StoryScope/stylometry rules before the respond marker.
   userPrompt = userPrompt.replace(
     'Respond ONLY with the rewritten text:',
-    EXTRA_RULES + '\nRespond ONLY with the rewritten text:'
+    EXTRA_RULES + (extraNote ? '\n- ' + extraNote + '\n' : '') + '\nRespond ONLY with the rewritten text:'
   );
   return callLLM(systemPrompt, userPrompt, 0.78, 0.18);
 }
@@ -1291,7 +1431,7 @@ function scanTurnitinLive(text) {
 // Split on blank lines. Blocks whose text (excluding short headings) is
 // still too long get further split so a single LLM call never has to
 // generate the whole document.
-function splitBlocksForRewrite(blocks, maxWords = 380) {
+function splitBlocksForRewrite(blocks, maxWords = 450) {
   const out = [];
   for (const b of blocks) {
     const words = b.trim().split(/\s+/).filter(Boolean).length;
@@ -1442,7 +1582,7 @@ async function autoLoopHumanize(rawInput, mode = 'universal', onProgress, option
   const rawBlocks = text.split(/\r?\n\s*\r?\n/).filter(p => p.trim().length > 0);
   const inputWords = text.split(/\s+/).filter(Boolean).length;
   let rawPass1;
-  if (inputWords <= 450) {
+  if (inputWords <= 600) {
     report('rewrite', 0, 1);
     rawPass1 = await runPass1Rewrite(text, mode, purpose, readability);
     report('rewrite', 1, 1);
@@ -1453,6 +1593,8 @@ async function autoLoopHumanize(rawInput, mode = 'universal', onProgress, option
     // independent LLM call. Running them sequentially made a 2.2k-word doc
     // take 8-10 minutes; bounded parallelism cuts that to ~2 rounds of
     // wall-clock time without exhausting sockets (max 3 in flight).
+    // Mimo answers one call at a time, so total time tracks the call count.
+    // Chunks stay large: a 600-word document is a single call.
     const CONCURRENCY = 3;
     report('rewrite', 0, chunks.length);
     for (let i = 0; i < chunks.length; i += CONCURRENCY) {
@@ -1486,117 +1628,94 @@ async function autoLoopHumanize(rawInput, mode = 'universal', onProgress, option
   // The LLM must never alter or drop the source headings; force them back.
   currentText = restoreHeadings(text, currentText);
 
+  // Wall-clock budget. Optional passes are skipped when a run is slow.
+  const budgetMs = Number(options.timeBudgetMs) > 0 ? Number(options.timeBudgetMs) : 90000;
+  const startedAt = Date.now();
+  const timeLeft = () => budgetMs - (Date.now() - startedAt);
+
+  // Length guard: a rewrite that drops a quarter of the words has dropped
+  // content. One retry with an explicit keep-length note, if time allows.
+  {
+    const inW = text.split(/\s+/).filter(Boolean).length;
+    const outW = currentText.split(/\s+/).filter(Boolean).length;
+    if (inW >= 80 && outW < inW * 0.75 && timeLeft() > 45000) {
+      report('rewrite', 0, 1);
+      try {
+        const retry = cleanFormattingOnly(await runPass1Rewrite(
+          text, mode, purpose, readability,
+          'LENGTH: return the full text again and keep every point. Stay within 10% of the word count and sentence count of the input. Do not summarize.'
+        ));
+        const retryW = retry.split(/\s+/).filter(Boolean).length;
+        if (retryW > outW && checkFidelity(text, retry).numbersPreserved) {
+          currentText = cleanFormattingOnly(mechanicalClean(retry).cleaned);
+          currentText = restoreHeadings(text, currentText);
+          console.log('[autoLoop] length retry applied (' + outW + ' -> ' + retryW + ' words)');
+        }
+      } catch (err) {
+        console.warn('[autoLoop] length retry failed: ' + err.message);
+      }
+    }
+  }
+
+  // How long the first pass took. A slow rewrite leaves no room for the
+  // optional rhythm pass, so it is skipped instead of eating another minute.
+  const rewriteMs = Date.now() - startedAt;
+
   let retries = 0;
   let liveScanResult = null;
   let zeroGptScanResult = null;
 
-  // Concurrent fast live detector scan (Turnitin + ZeroGPT)
+  // Speed: the local analyzers pick the sentences to repair. The live scans
+  // are advisory only. ZeroGPT reports ~100% AI on any text over 50 words by
+  // design, so gating on it cost a 150-word run about 12 extra LLM calls and
+  // 3 extra scans, and it never converged.
+  const flaggedByLocal = (src) => analyzeSentences(src).sentences
+    .filter(s => s.status === 'ai' && s.words >= 8 && !s.isHeading && !s.isList)
+    .map(s => s.text);
+
+  let flagged = Array.from(new Set(flaggedByLocal(currentText)));
+
+  // Round 1 repairs up to 8 sentences in parallel. Round 2 re-checks locally
+  // and repairs up to 4 more. No live re-scan between rounds.
+  for (let round = 0; round < 2 && flagged.length > 0 && timeLeft() > 25000; round++) {
+    const batch = flagged.slice(0, round === 0 ? 6 : 4);
+    retries += batch.length;
+    report('fix', retries, batch.length);
+    const fixResults = await Promise.all(batch.map(async (sentence) => {
+      try {
+        const rawFixed = await rehumanizeSentence(sentence, '', '', mode);
+        const fixed = rawFixed.replace(/^["'\s]+|["'\s]+$/g, '').split('\n').filter(l => l.trim().length > 0).pop()?.trim() || '';
+        return { sentence, fixed };
+      } catch (err) {
+        return { sentence, fixed: null };
+      }
+    }));
+    for (const { sentence, fixed } of fixResults) {
+      if (fixed && fixed.length > 5) {
+        currentText = replaceSentenceFuzzy(currentText, sentence, cleanFormattingOnly(fixed));
+      }
+    }
+    currentText = cleanFormattingOnly(currentText);
+    currentText = mechanicalClean(currentText).cleaned;
+    const done = new Set(batch);
+    flagged = flaggedByLocal(currentText).filter(s => !done.has(s));
+  }
+
+  // One live scan, for the report only.
   report('scan');
   const [tRes, zRes] = await Promise.allSettled([
     scanTurnitinLive(currentText),
     scanZeroGptLive(currentText)
   ]);
-
   if (tRes.status === 'fulfilled' && tRes.value) liveScanResult = tRes.value;
   if (zRes.status === 'fulfilled' && zRes.value) zeroGptScanResult = zRes.value;
-
-  const turnitinRate = (!liveScanResult || liveScanResult.scanFailed) ? 100 : ((liveScanResult.aiRateResult && liveScanResult.aiRateResult.Turnitin) || 0) * 100;
-  const rawZeroGptRate = (!zeroGptScanResult || zeroGptScanResult.scanFailed) ? 100 : (zeroGptScanResult.fakePercentage || 0);
-  const zeroGptOvertrigger = isZeroGptOvertriggerSuspected(zeroGptScanResult, currentText);
-  const zeroGptAiPercent = (!zeroGptScanResult || zeroGptScanResult.scanFailed) ? null : (zeroGptScanResult.fakePercentage || 0);
-  // Don't let a contradictory/short-doc ZeroGPT live signal drive the rewrite loop;
-  // we still report it in evaluation, but do not churn sentences against a broken upstream signal.
-  const zeroGptRate = zeroGptOvertrigger ? 0 : rawZeroGptRate;
-
-  // Targeted parallel closed-loop ONLY if detectors flag the text (> 20% AI).
-  // Thresholds synced with build_worker.js (both were once 20/20/20; the
-  // builder had drifted to 28/25/25 since Stage 18, so edge and local
-  // humanized different sentences).
-  if (turnitinRate > 20 || zeroGptRate > 20) {
-    let turnitinFlagged = [];
-    let zeroGptFlagged = [];
-
-    if (liveScanResult?.class === 'ai' || turnitinRate > 20) {
-      turnitinFlagged = (liveScanResult.sentences || [])
-        .filter(s => (s.generated_prob > 0.18 || s.class === 'ai') && s.sentence.trim().length > 10)
-        .map(s => s.sentence);
-    }
-
-    if (zeroGptRate > 20 && Array.isArray(zeroGptScanResult.h)) {
-      zeroGptFlagged = zeroGptScanResult.h.filter(s => typeof s === 'string' && s.trim().length > 10);
-    }
-
-    const allFlagged = Array.from(new Set([...turnitinFlagged, ...zeroGptFlagged]));
-
-    // Fix flagged sentences in batches of 4 (max 3 batches) so long documents
-    // don't get stuck with only the first 2 sentences cleaned.
-    const BATCH_SIZE = 4;
-    const MAX_BATCHES = 3;
-    const batches = [];
-    for (let i = 0; i < allFlagged.length && batches.length < MAX_BATCHES; i += BATCH_SIZE) {
-      batches.push(allFlagged.slice(i, i + BATCH_SIZE));
-    }
-
-    for (const batch of batches) {
-      retries += batch.length;
-      report('fix', retries, allFlagged.length);
-      const fixPromises = batch.map(async (sentence) => {
-        try {
-          const rawFixed = await rehumanizeSentence(sentence, '', '', mode);
-          const fixed = rawFixed.replace(/^["'\s]+|["'\s]+$/g, '').split('\n').filter(l => l.trim().length > 0).pop()?.trim() || '';
-          return { sentence, fixed };
-        } catch (err) {
-          return { sentence, fixed: null };
-        }
-      });
-
-      const fixResults = await Promise.all(fixPromises);
-      for (const { sentence, fixed } of fixResults) {
-        if (fixed && fixed.length > 5) {
-          currentText = replaceSentenceFuzzy(currentText, sentence, cleanFormattingOnly(fixed));
-        }
-      }
-      currentText = cleanFormattingOnly(currentText);
-      currentText = mechanicalClean(currentText).cleaned;
-
-      // Re-scan after each batch to refresh the flagged list for the next one.
-      report('verify');
-      try {
-        const [tFinal, zFinal] = await Promise.allSettled([
-          scanTurnitinLive(currentText),
-          scanZeroGptLive(currentText)
-        ]);
-        if (tFinal.status === 'fulfilled' && tFinal.value) liveScanResult = tFinal.value;
-        if (zFinal.status === 'fulfilled' && zFinal.value) zeroGptScanResult = zFinal.value;
-      } catch (e) {}
-
-      const tRate = (!liveScanResult || liveScanResult.scanFailed) ? 100 : ((liveScanResult.aiRateResult && liveScanResult.aiRateResult.Turnitin) || 0) * 100;
-      const zRaw = (!zeroGptScanResult || zeroGptScanResult.scanFailed) ? 100 : (zeroGptScanResult.fakePercentage || 0);
-      const zSuspected = isZeroGptOvertriggerSuspected(zeroGptScanResult, currentText);
-      const zRate = zSuspected ? zRaw : zRaw; // keep raw for reporting; never silently zero a real scan
-      if (tRate <= 20 && zRate <= 20) break;
-
-      const nextTurnitin = (liveScanResult?.class === 'ai' || tRate > 20)
-        ? (liveScanResult.sentences || [])
-            .filter(s => (s.generated_prob > 0.18 || s.class === 'ai') && s.sentence.trim().length > 10)
-            .map(s => s.sentence)
-        : [];
-      const nextZeroGpt = (zRate > 20 && Array.isArray(zeroGptScanResult.h))
-        ? zeroGptScanResult.h.filter(s => typeof s === 'string' && s.trim().length > 10)
-        : [];
-      const nextFlagged = Array.from(new Set([...nextTurnitin, ...nextZeroGpt]));
-      const remaining = nextFlagged.filter(s => !allFlagged.includes(s));
-      if (remaining.length === 0) break;
-      allFlagged.push(...remaining);
-    }
-  }
 
   // Number guard: restore ONLY figures that exist in the source. A candidate
   // that loses an existing number or invents a new one is rejected by
   // assessNumberRepair, so this can never fabricate data into the outline.
   let numberRepair = { attempted: false, applied: false, restored: [], remaining: [] };
   const preRepairFidelity = checkFidelity(text, currentText);
-  if (!preRepairFidelity.numbersPreserved && preRepairFidelity.missingNumbers.length > 0) {
+  if (!preRepairFidelity.numbersPreserved && preRepairFidelity.missingNumbers.length > 0 && timeLeft() > 20000) {
     report('repair');
     numberRepair.attempted = true;
     try {
@@ -1617,6 +1736,37 @@ async function autoLoopHumanize(rawInput, mode = 'universal', onProgress, option
     }
   }
 
+  // QuillBot rhythm gate: if cadence is still flat (even sentence lengths,
+  // repeated openers, recycled phrases), run ONE guarded pass that varies
+  // rhythm only. assessDeuniform rejects any change to numbers, headings,
+  // lists, paragraphs, or a word count that moves more than 30%.
+  let uniformityRepair = { attempted: false, applied: false, before: null, after: null, reason: null };
+  {
+    const preRisk = scoreQuillbotRisk(currentText);
+    const preWc = currentText.split(/\s+/).filter(Boolean).length;
+    if (preWc >= 60 && preRisk.score > 25 && rewriteMs < 45000 && timeLeft() > 25000) {
+      report('rhythm');
+      uniformityRepair.attempted = true;
+      uniformityRepair.before = preRisk.score;
+      try {
+        const candidate = await deuniformText(text, currentText, mode);
+        const verdict = assessDeuniform(text, currentText, candidate);
+        if (verdict.applied) {
+          currentText = candidate;
+          uniformityRepair.applied = true;
+          uniformityRepair.after = verdict.after;
+          console.log('[autoLoop] rhythm polish applied (' + verdict.before + ' -> ' + verdict.after + ')');
+        } else {
+          uniformityRepair.reason = verdict.reason;
+          console.log('[autoLoop] rhythm polish rejected: ' + verdict.reason);
+        }
+      } catch (err) {
+        uniformityRepair.error = err.message;
+        console.warn('[autoLoop] rhythm polish failed: ' + err.message);
+      }
+    }
+  }
+
   // v39 voice gate: if the passage still has zero voice markers (the exact
   // "neutral tone" QuillBot flagged), run ONE guarded polish pass.
   // assessVoicePolish rejects any candidate that changes a number, heading,
@@ -1625,7 +1775,7 @@ async function autoLoopHumanize(rawInput, mode = 'universal', onProgress, option
   {
     const preVoice = computeVoiceMarkers(currentText);
     const preWc = currentText.split(/\s+/).filter(Boolean).length;
-    if (preWc >= 80 && preVoice.contractions === 0 && preVoice.questions === 0 && preVoice.casualTails === 0) {
+    if (preWc >= 80 && preVoice.contractions === 0 && preVoice.questions === 0 && preVoice.casualTails === 0 && timeLeft() > 15000) {
       report('voice');
       voiceRepair.attempted = true;
       voiceRepair.before = preVoice;
@@ -1651,6 +1801,16 @@ async function autoLoopHumanize(rawInput, mode = 'universal', onProgress, option
 
   const evaluation = analyzeSentences(currentText);
   const metrics = calculateMetrics(currentText);
+
+  // Local QuillBot-style gauge (cadence, openers, recycled phrases, tone).
+  // This is our own estimate, never a query to QuillBot.
+  const quillbotRisk = scoreQuillbotRisk(currentText);
+  evaluation.detectors.quillbot = {
+    name: 'QuillBot (local estimate)',
+    passed: quillbotRisk.score <= 25,
+    score: quillbotRisk.score <= 25 ? '✓ Clean (' + quillbotRisk.score + '%)' : '⚠ ' + quillbotRisk.score + '% AI',
+    detail: quillbotRisk
+  };
 
   // If real ZeroGPT was scanned, update detector scoreboard with authentic ZeroGPT data
   if (zeroGptScanResult && !zeroGptScanResult.scanFailed) {
@@ -1708,6 +1868,7 @@ async function autoLoopHumanize(rawInput, mode = 'universal', onProgress, option
     evaluation,
     fidelity,
     numberRepair,
+    uniformityRepair,
     voiceRepair,
     retryTries: retries,
     formatIssues: formatCheck.issues,
@@ -1728,6 +1889,10 @@ module.exports = {
   assessNumberRepair,
   repairMissingNumbers,
   computeVoiceMarkers,
+  computeUniformity,
+  scoreQuillbotRisk,
+  assessDeuniform,
+  deuniformText,
   assessVoicePolish,
   polishVoice,
   countSyllables,
