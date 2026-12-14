@@ -1,10 +1,29 @@
 # Coldstart — AI Humanizer Engine & Research
 
-## 2026-12-14 — v44: ZeroGPT entry back, score only
+## 2026-12-14 — v44: ZeroGPT entry back, score only — DEPLOYED
 
-- The user wants the ZeroGPT row visible but minimal: `100% AI`, no `⚠`, no "Your Text is AI/GPT Generated" feedback text.
-- `engine/index.html`: badge row restored; render is `setBadge('det_zerogpt', d.zerogpt, zgText)` where `zgText` is the score, with ` AI` appended when the value is a bare percentage. The gauge still uses the local estimator only (`zeroGptScore` is not read).
-- Test 18 now asserts the badge exists, shows the score only, and never renders `zgLabel` or `zg.feedback`.
+- **Status:** DONE, gates PASS, committed + pushed + deployed.
+
+### User asks
+1. Do not remove the ZeroGPT entry (v42 removed the row; the user wants it back).
+2. Keep it minimal: show only `100% AI`. No `⚠`, no "Your Text is AI/GPT Generated".
+
+### Changes
+- **UI (`engine/index.html`, embedded into `worker.js` at build):** the ZeroGPT badge row is restored with default text `0% AI`. Render is `setBadge('det_zerogpt', d.zerogpt, zgText)`. `zgText` is the score, and ` AI` is appended when the value is a bare percentage (the local fallback returns `13%`). The verdict text stays out: no `zgLabel`, no `d.zerogpt.feedback`.
+- **Gauge:** unchanged from v42 — local estimator only, `zeroGptScore` is not read. The live number still fills the badge because the live scan overwrites `detectors.zerogpt.score` with `"N% AI"`.
+- **Test 18:** the badge must exist, must render the score only, must not contain `zgLabel` or `zg.feedback`; the compiled worker is checked the same way. The old assertion `!html.includes('det_zerogpt')` was removed.
+- **VERSION_LOG → v44** (`engine/store.js` + `build_worker.js`).
+- **Files:** `engine/index.html`, `engine/store.js`, `build_worker.js`, `worker.js` (rebuilt 191,231 bytes), `engine/test.unit.js`, `coldstart/coldstart.md`.
+
+### Verification
+- Gates: `node build_worker.js`, `node --check worker.js`, `node engine/test.unit.js` **18/18**, `_parity_check.js` PARITY ALL OK, `test_restore_headings.js` PASS.
+- **Commit:** `130c450` — `feat(humanizer): show the ZeroGPT score only (v44)`; pushed `96255d9..130c450`.
+- **Deploy:** `npx wrangler deploy` OK — Version ID `75fcef4b-0418-454e-8243-465af56aff74`.
+- **Live check:** page HTML has `id="det_zerogpt">0% AI` and `setBadge('det_zerogpt', d.zerogpt, zgText)`, and no `zgLabel`; `/api/humanizer/version-log` returns v44.
+- **v43 reference:** commit `96255d9`, deploy Version ID `d070b9f5-ffb0-448b-94ce-eccd315880d3`.
+
+### Not verified
+- Page not viewed in a browser; no rewrite run on the deployed worker. A rewrite is what fills the badge with the live number (`100% AI`), so the user should confirm that one run.
 
 ## 2026-12-14 — v43: audit-fix on v42 (4 findings)
 
@@ -34,7 +53,8 @@
 2. Tell exactly how many loops a rewrite runs, improve the bypass formula, reduce loops.
 
 ### Changes
-- **UI (engine/index.html, embedded into worker at build):** the ZeroGPT badge is gone and the gauge no longer takes `max(local, liveZero)`. The local estimator alone drives the gauge. The live ZeroGPT number stays in the API response (`evaluation.zeroGptScore`, `detectors.zerogpt`) for debugging, but nothing renders it. Reason kept in a code comment: ZeroGPT returns ~100% on any text over 50 words, including real human text.
+- **SUPERSEDED in v44:** the badge removal here was reversed. The row is visible again and shows the score only (`100% AI`), still with no verdict text.
+- **UI (engine/index.html, embedded into worker at build):** the ZeroGPT badge was removed here, and the gauge no longer takes `max(local, liveZero)`. The local estimator alone drives the gauge. The live ZeroGPT number stays in the API response (`evaluation.zeroGptScore`, `detectors.zerogpt`) for debugging, but nothing renders it. Reason kept in a code comment: ZeroGPT returns ~100% on any text over 50 words, including real human text.
 - **Loop accounting:** `autoLoopHumanize` builds `loops = {pass1Calls, lengthRetry, repairRounds, sentencesFixed, optionalPasses[]}` and returns `loops` plus `totalLlmCalls`; one log line `[autoLoop] loops {...}`.
 - **Fewer loops:** sentence repair cut from 2 rounds (6 then 4) to **1 round, max 6 sentences**. Worst case for a 300-word run is now 1 pass-1 call + 6 sentence calls + 1 rhythm + 1 voice + 1 numbers = 10, typical 2–3.
 - **Formula (QuillBot):** `computeUniformity` now returns `bullets`, `parallelListLabels` (bullets shaped `**Label:**`), and `leadInColon` (colon line before a list). `scoreQuillbotRisk` adds +12 for ≥3 parallel labels and +6 for the colon lead-in (both are QuillBot's "Predictable structure"). `deuniformText` now tells the rhythm pass to break the stock list frame and vary bullet length, while keeping every bold label and colon exactly.
