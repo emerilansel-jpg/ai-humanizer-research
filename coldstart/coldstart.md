@@ -1,5 +1,23 @@
 # Coldstart — AI Humanizer Engine & Research
 
+## 2026-12-14 — v43: audit-fix on v42 (4 findings)
+
+- **Status:** FIXED, gates PASS, committed + deployed + pushed.
+- **Audit source:** no `.planning/*-UAT.md` in this repo, so the project gates plus a manual read of the v42 diff were the audit.
+
+| # | Finding | Severity | Classification |
+|---|---|---|---|
+| F-01 | `runPass1Rewrite` on the single-call path had **no retry**; one empty Mimo answer (which happens often) failed the whole run. Found live: the GEO sample failed twice in a row with `Empty content` then two pesat deadlines, while a tiny probe worked. | high | auto-fixable — fixed |
+| F-02 | Rhythm pass fired on risk built only from source-owned structure (bold list labels, colon lead-in), which the pass must keep. It always failed the guard and burned one call (~40 s). | medium | auto-fixable — fixed (`hasEditableRisk`) |
+| F-03 | `assessDeuniform` did not check that the bold labels survived, so the model could strip them and still pass the guard. | medium | auto-fixable — fixed |
+| F-04 | `leadInColon` regex could count a URL line that ends with `:`. | low | skipped by default severity (medium); left open |
+
+- **Fixes:** pass-1 retry (mirrored in builder), `hasEditableRisk()` exported and used as a gate, `list labels lost` rejection in the guard, `loops.pass1Retries` + `loops.totalCalls` (replaces `totalLlmCalls`, which undercounted retries). Test 18 extended; parity now compares `hasEditableRisk`.
+- **Gates:** unit 18/18, parity ALL OK, restore-headings PASS, `check:worker` PASS. Worker rebuilt 190,273 bytes.
+- **Live (137-word sample, balance):** 40.4 s, `loops {pass1Calls:1, pass1Retries:0, optionalPasses:["rhythm"], totalCalls:2}`, rhythm applied 26 → 0, `formatIssues: []`, numbers kept.
+- **Live (300-word GEO sample):** NOT re-verified — providers failed on every attempt in this window (Mimo empty content, then pesat deadlines). The earlier v42 run of the same sample succeeded in 99.9 s, so this is provider flakiness, not the code.
+- **Still open:** F-04 URL edge case; no QuillBot browser scan of v43 output; UI not viewed in a browser.
+
 ## 2026-12-14 — v42: quiet ZeroGPT UI, exact loop count, fewer loops, predictable-structure gauge
 
 - **Status:** CODE DONE, gates 18/18 PASS, committed/deployed/pushed in this session.

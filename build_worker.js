@@ -1330,6 +1330,19 @@ function scoreQuillbotRisk(text) {
   return Object.assign({ score, reasons, tier: score >= 60 ? 'high' : (score >= 25 ? 'medium' : 'low') }, u);
 }
 
+// Can a rhythm edit actually lower this risk? Bold list labels and the colon
+// lead-in come from the source and must survive format preservation, so a
+// risk built only on those two signals cannot be repaired; running the pass
+// on it burns one LLM call (~40 s on Mimo) and always fails the guard.
+function hasEditableRisk(risk, wordCount) {
+  if (!risk) return false;
+  if (risk.sentenceCount >= 4 && (risk.cv < 0.4 || risk.shortRatio < 0.1 || risk.longRatio < 0.04)) return true;
+  if (risk.openerRepeatRatio > 0) return true;
+  if (risk.repeatTrigramRatio > 0.02) return true;
+  if (wordCount >= 80 && risk.contractions === 0) return true;
+  return false;
+}
+
 function assessDeuniform(original, preText, postText) {
   if (!postText || postText.trim().length < 50) return { applied: false, reason: 'empty candidate' };
   const nums = (s) => (s.match(/\\d+(?:\\.\\d+)?/g) || []).sort().join('|');
@@ -1340,6 +1353,10 @@ function assessDeuniform(original, preText, postText) {
   // keep every one of them.
   const lists = (s) => (s.match(/^[-*]\\s|^\\d+\\.\\s/gm) || []).length;
   if (lists(preText) !== lists(postText)) return { applied: false, reason: 'list items changed' };
+  // The rhythm prompt must keep every bold label. Without this check the
+  // model can strip "**Label:**" and still pass the other guards.
+  const labels = (s) => (s.match(/^\\s*[-*]\\s+\\*\\*[^*]+\\*\\*/gm) || []).length;
+  if (labels(postText) < labels(preText)) return { applied: false, reason: 'list labels lost' };
   const paras = (s) => s.split(/\\r?\\n\\s*\\r?\\n/).filter(p => p.trim()).length;
   if (paras(preText) !== paras(postText)) return { applied: false, reason: 'paragraph count changed' };
   const wc = (s) => s.split(/\\s+/).filter(Boolean).length;
@@ -1390,12 +1407,19 @@ async function autoLoopHumanize(rawInput, mode = 'universal', env = {}, onProgre
   const rawBlocks = text.split(/\\r?\\n\\s*\\r?\\n/).filter(p => p.trim().length > 0);
   const inputWords = text.split(/\\s+/).filter(Boolean).length;
   // Exact loop accounting. The caller sees how many LLM calls a run made.
-  const loops = { pass1Calls: 0, lengthRetry: 0, repairRounds: 0, sentencesFixed: 0, optionalPasses: [] };
+  const loops = { pass1Calls: 0, pass1Retries: 0, lengthRetry: 0, repairRounds: 0, sentencesFixed: 0, optionalPasses: [] };
   let rawPass1;
   if (inputWords <= 600) {
     loops.pass1Calls = 1;
     report('rewrite', 0, 1);
-    rawPass1 = await runPass1Rewrite(text, mode, env, purpose, readability);
+    // One retry, same as the chunk path. Mimo often answers the first call
+    // with empty content; without this retry the whole run failed.
+    try {
+      rawPass1 = await runPass1Rewrite(text, mode, env, purpose, readability);
+    } catch (err1) {
+      loops.pass1Retries = 1;
+      rawPass1 = await runPass1Rewrite(text, mode, env, purpose, readability);
+    }
     report('rewrite', 1, 1);
   } else {
     const chunks = splitBlocksForRewrite(rawBlocks);
@@ -1417,6 +1441,7 @@ async function autoLoopHumanize(rawInput, mode = 'universal', env = {}, onProgre
         try {
           return cleanFormattingOnly(await runPass1Rewrite(chunk, mode, env, purpose, readability));
         } catch (err1) {
+          loops.pass1Retries++;
           try {
             return cleanFormattingOnly(await runPass1Rewrite(chunk, mode, env, purpose, readability));
           } catch (err2) {
@@ -1553,7 +1578,7 @@ async function autoLoopHumanize(rawInput, mode = 'universal', env = {}, onProgre
   {
     const preRisk = scoreQuillbotRisk(currentText);
     const preWc = currentText.split(/\\s+/).filter(Boolean).length;
-    if (preWc >= 60 && preRisk.score > 25 && rewriteMs < 45000 && timeLeft() > 25000) {
+    if (preWc >= 60 && preRisk.score > 25 && hasEditableRisk(preRisk, preWc) && rewriteMs < 45000 && timeLeft() > 25000) {
       report('rhythm');
       uniformityRepair.attempted = true;
       loops.optionalPasses.push('rhythm');
@@ -1671,8 +1696,9 @@ async function autoLoopHumanize(rawInput, mode = 'universal', env = {}, onProgre
   // so the response never reports a stale number verdict.
   const fidelity = checkFidelity(text, currentText);
 
+  // Attempted calls. Provider fallbacks inside callLLM are not counted here.
   const loopSummary = Object.assign({}, loops, {
-    totalLlmCalls: loops.pass1Calls + loops.lengthRetry + loops.sentencesFixed + loops.optionalPasses.length
+    totalCalls: loops.pass1Calls + loops.pass1Retries + loops.lengthRetry + loops.sentencesFixed + loops.optionalPasses.length
   });
   console.log('[autoLoop] loops ' + JSON.stringify(loopSummary));
 
@@ -1716,7 +1742,8 @@ const VERSION_LOG = [
   { version: 'v39', date: '2026-12-11', note: 'Detector bypass: Copyleaks explain-API collocation bans (336x/871x AI-corpus phrases), mechanical contractions, HUMAN VOICE + AVOID AI-CORPUS PHRASES rules, stock-opener removal, voice metrics (computeVoiceMarkers) and guarded voice-polish pass (assessVoicePolish) in auto-loop' },
   { version: 'v40', date: '2026-12-14', note: 'Source-audit coverage: Wikipedia AI-vocabulary gaps (meticulous, garner, align with, deep dive, bolster, valuable, intricate, enduring) and blader/humanizer staging tells (one-line closers, staged run-ups, arguing with no one, document talk) now mechanically cleaned; NO STAGED RUN-UPS, NO ARGUING WITH NO ONE, NO FORCED TRIADS, NO DECORATIVE FORMATTING and PREFER PLAIN GRAMMAR rules in EXTRA_RULES; number-repair sanity guard rejects prompt echo/format loss/length blow-up' },
   { version: 'v41', date: '2026-12-14', note: 'Speed and QuillBot pass: mimo-v2.6-flash stays the rewrite model (PesatRouter only as a failure fallback; fast model for guarded edit passes), 45 s per-call timeout (engine + worker fetch), completion budget raised to 8192 tokens for 200-1000 word inputs, repair loop picked by the local analyzers (live ZeroGPT signal no longer drives 12 extra calls on a 150-word run), time budget skips optional passes, new local QuillBot cadence gauge (computeUniformity/scoreQuillbotRisk) with a guarded rhythm pass (assessDeuniform/deuniformText), burstiness rules replace the old 5-18 word ceiling' },
-  { version: 'v42', date: '2026-12-14', note: 'Quiet UI and fewer loops: live ZeroGPT verdict no longer shown (badge and gauge max removed; it returns ~100% AI on any text over 50 words, so it is noise), local cadence gauge now also counts predictable structure (parallel bold list labels, stock colon lead-in) and the rhythm pass breaks those frames, sentence repair cut from two rounds to one (max 6 sentences), and every response reports loops {pass1Calls, repairRounds, sentencesFixed, optionalPasses, totalLlmCalls}' }
+  { version: 'v42', date: '2026-12-14', note: 'Quiet UI and fewer loops: live ZeroGPT verdict no longer shown (badge and gauge max removed; it returns ~100% AI on any text over 50 words, so it is noise), local cadence gauge now also counts predictable structure (parallel bold list labels, stock colon lead-in) and the rhythm pass breaks those frames, sentence repair cut from two rounds to one (max 6 sentences), and every response reports loops {pass1Calls, repairRounds, sentencesFixed, optionalPasses, totalLlmCalls}' },
+  { version: 'v43', date: '2026-12-14', note: 'Audit fixes on v42: pass-1 retry on the single-call path (one empty Mimo answer used to fail the whole run), rhythm pass now skips when the only risk comes from source-owned structure (bold list labels, colon lead-in), rhythm guard rejects a candidate that drops bold labels, loop report gains pass1Retries and totalCalls' }
 ];
 const COUPONS = { 'AIHUMAN-FREE100': { credits: 100, label: 'Free 100 credits' } };
 const RUN_COST = 10;

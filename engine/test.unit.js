@@ -11,6 +11,8 @@ const {
   computeVoiceMarkers,
   computeUniformity,
   scoreQuillbotRisk,
+  hasEditableRisk,
+  assessDeuniform,
   assessVoicePolish,
   countSyllables,
   analyzeSentences,
@@ -415,6 +417,9 @@ function test(name, fn) {
       const src = fs.readFileSync(path.join(root, rel), 'utf8');
       assert(src.includes('parallelListLabels'), `${rel} must carry parallelListLabels`);
       assert(src.includes('loops: loopSummary'), `${rel} must expose loops from auto-loop`);
+      assert(src.includes('pass1Retries'), `${rel} must count pass-1 retries in loops`);
+      assert(src.includes('hasEditableRisk'), `${rel} must gate the rhythm pass on editable risk`);
+      assert(src.includes('list labels lost'), `${rel} must reject a rhythm edit that drops bold labels`);
     }
     for (const rel of ['engine/humanizer.js', 'build_worker.js']) {
       const src = fs.readFileSync(path.join(root, rel), 'utf8');
@@ -428,10 +433,28 @@ function test(name, fn) {
     const wk = fs.readFileSync(path.join(root, 'worker.js'), 'utf8');
     assert(!wk.includes('det_zerogpt'), 'compiled worker must not render a ZeroGPT badge');
 
-    // 4. VERSION_LOG v42 in store + builder + worker.
+    // 4. The rhythm gate fires only on signals the pass can change: a risk
+    //    built on source-owned structure (bold labels, colon lead-in) cannot
+    //    be repaired, so the call would be wasted.
+    const layoutOnly = { sentenceCount: 8, cv: 0.55, shortRatio: 0.25, longRatio: 0.12, openerRepeatRatio: 0, repeatTrigramRatio: 0.01, contractions: 3 };
+    assert(hasEditableRisk(layoutOnly, 40) === false, 'layout-only risk must not trigger the rhythm pass');
+    const flatRhythm = Object.assign({}, layoutOnly, { openerRepeatRatio: 0.3 });
+    assert(hasEditableRisk(flatRhythm, 40) === true, 'repeated openers must trigger the rhythm pass');
+    const noContractions = Object.assign({}, layoutOnly, { contractions: 0 });
+    assert(hasEditableRisk(noContractions, 120) === true, 'no contractions over 80 words must trigger the rhythm pass');
+    assert(hasEditableRisk({ sentenceCount: 2, cv: 0.9, shortRatio: 0.5, longRatio: 0.5, openerRepeatRatio: 0, repeatTrigramRatio: 0, contractions: 1 }, 20) === false, 'short clean text must not trigger the pass');
+
+    // 5. A rhythm candidate that strips the bold labels is rejected.
+    const pre = 'Tools sit in a row:\n\n- **Two:** A mid sentence sits here with about ten words.\n- **Four:** Done and dusted for now.';
+    const stripped = 'Tools sit in a row:\n\n- Two: A mid sentence sits here with about ten words.\n- Four: Done and dusted for now.';
+    const labelVerdict = assessDeuniform(pre, pre, stripped);
+    assert(labelVerdict.applied === false && /list labels/.test(labelVerdict.reason), 'label loss must be rejected: ' + labelVerdict.reason);
+
+    // 6. VERSION_LOG v42 in store + builder + worker.
     assert(/version: 'v42'/.test(fs.readFileSync(path.join(root, 'engine/store.js'), 'utf8')), 'store.js must carry VERSION_LOG v42');
     assert(/version: 'v42'/.test(fs.readFileSync(path.join(root, 'build_worker.js'), 'utf8')), 'build_worker.js must carry VERSION_LOG v42');
     assert(/version: 'v42'/.test(wk), 'worker.js must carry VERSION_LOG v42');
+    assert(/version: 'v43'/.test(wk), 'worker.js must carry VERSION_LOG v43');
   });
 
   console.log('\nALL DETERMINISTIC UNIT TESTS PASSED.');

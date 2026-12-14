@@ -478,6 +478,19 @@ function scoreQuillbotRisk(text) {
   return Object.assign({ score, reasons, tier: score >= 60 ? 'high' : (score >= 25 ? 'medium' : 'low') }, u);
 }
 
+// Can a rhythm edit actually lower this risk? Bold list labels and the colon
+// lead-in come from the source and must survive format preservation, so a
+// risk built only on those two signals cannot be repaired; running the pass
+// on it burns one LLM call (~40 s on Mimo) and always fails the guard.
+function hasEditableRisk(risk, wordCount) {
+  if (!risk) return false;
+  if (risk.sentenceCount >= 4 && (risk.cv < 0.4 || risk.shortRatio < 0.1 || risk.longRatio < 0.04)) return true;
+  if (risk.openerRepeatRatio > 0) return true;
+  if (risk.repeatTrigramRatio > 0.02) return true;
+  if (wordCount >= 80 && risk.contractions === 0) return true;
+  return false;
+}
+
 // Guard for the rhythm pass: accept a candidate only when it lowers the
 // uniformity risk, keeps every number, heading, list, and paragraph, and
 // moves the word count by no more than 30%.
@@ -491,6 +504,10 @@ function assessDeuniform(original, preText, postText) {
   // keep every one of them.
   const lists = (s) => (s.match(/^[-*]\s|^\d+\.\s/gm) || []).length;
   if (lists(preText) !== lists(postText)) return { applied: false, reason: 'list items changed' };
+  // The rhythm prompt must keep every bold label. Without this check the
+  // model can strip "**Label:**" and still pass the other guards.
+  const labels = (s) => (s.match(/^\s*[-*]\s+\*\*[^*]+\*\*/gm) || []).length;
+  if (labels(postText) < labels(preText)) return { applied: false, reason: 'list labels lost' };
   const paras = (s) => s.split(/\r?\n\s*\r?\n/).filter(p => p.trim()).length;
   if (paras(preText) !== paras(postText)) return { applied: false, reason: 'paragraph count changed' };
   const wc = (s) => s.split(/\s+/).filter(Boolean).length;
@@ -1595,12 +1612,20 @@ async function autoLoopHumanize(rawInput, mode = 'universal', onProgress, option
   const rawBlocks = text.split(/\r?\n\s*\r?\n/).filter(p => p.trim().length > 0);
   const inputWords = text.split(/\s+/).filter(Boolean).length;
   // Exact loop accounting. The caller sees how many LLM calls a run made.
-  const loops = { pass1Calls: 0, lengthRetry: 0, repairRounds: 0, sentencesFixed: 0, optionalPasses: [] };
+  const loops = { pass1Calls: 0, pass1Retries: 0, lengthRetry: 0, repairRounds: 0, sentencesFixed: 0, optionalPasses: [] };
   let rawPass1;
   if (inputWords <= 600) {
     loops.pass1Calls = 1;
     report('rewrite', 0, 1);
-    rawPass1 = await runPass1Rewrite(text, mode, purpose, readability);
+    // One retry, same as the chunk path. Mimo often answers the first call
+    // with empty content; without this retry the whole run failed.
+    try {
+      rawPass1 = await runPass1Rewrite(text, mode, purpose, readability);
+    } catch (err1) {
+      loops.pass1Retries = 1;
+      console.warn('[autoLoop] rewrite failed, retrying once: ' + err1.message);
+      rawPass1 = await runPass1Rewrite(text, mode, purpose, readability);
+    }
     report('rewrite', 1, 1);
   } else {
     const chunks = splitBlocksForRewrite(rawBlocks);
@@ -1622,6 +1647,7 @@ async function autoLoopHumanize(rawInput, mode = 'universal', onProgress, option
         try {
           return cleanFormattingOnly(await runPass1Rewrite(chunk, mode, purpose, readability));
         } catch (err1) {
+          loops.pass1Retries++;
           try {
             console.warn('[autoLoop] chunk rewrite failed, retrying once: ' + err1.message);
             return cleanFormattingOnly(await runPass1Rewrite(chunk, mode, purpose, readability));
@@ -1763,7 +1789,7 @@ async function autoLoopHumanize(rawInput, mode = 'universal', onProgress, option
   {
     const preRisk = scoreQuillbotRisk(currentText);
     const preWc = currentText.split(/\s+/).filter(Boolean).length;
-    if (preWc >= 60 && preRisk.score > 25 && rewriteMs < 45000 && timeLeft() > 25000) {
+    if (preWc >= 60 && preRisk.score > 25 && hasEditableRisk(preRisk, preWc) && rewriteMs < 45000 && timeLeft() > 25000) {
       report('rhythm');
       uniformityRepair.attempted = true;
       loops.optionalPasses.push('rhythm');
@@ -1883,8 +1909,9 @@ async function autoLoopHumanize(rawInput, mode = 'universal', onProgress, option
   // so the response never reports a stale number verdict.
   const fidelity = checkFidelity(text, currentText);
 
+  // Attempted calls. Provider fallbacks inside callLLM are not counted here.
   const loopSummary = Object.assign({}, loops, {
-    totalLlmCalls: loops.pass1Calls + loops.lengthRetry + loops.sentencesFixed + loops.optionalPasses.length
+    totalCalls: loops.pass1Calls + loops.pass1Retries + loops.lengthRetry + loops.sentencesFixed + loops.optionalPasses.length
   });
   console.log('[autoLoop] loops ' + JSON.stringify(loopSummary));
 
@@ -1918,6 +1945,7 @@ module.exports = {
   computeVoiceMarkers,
   computeUniformity,
   scoreQuillbotRisk,
+  hasEditableRisk,
   assessDeuniform,
   deuniformText,
   assessVoicePolish,
