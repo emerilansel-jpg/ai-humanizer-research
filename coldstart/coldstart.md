@@ -1,5 +1,81 @@
 # Coldstart — AI Humanizer Engine & Research
 
+## 2026-12-15 — v47: Mimo-only rewrite, run budget, no silent abort
+
+- **Status:** gates PASS, live run PASS. NOT committed yet, NOT deployed.
+- **User ask:** rewrite must be effective and efficient, and must not abort without a real reason. Stay on Mimo, model `mimo-v2.6-flash`.
+
+### Root cause of the aborts (measured, not guessed)
+| Test | Result |
+|---|---|
+| `GET/POST https://token-plan-sgp.xiaomimimo.com/v1` (host in the local zcode config) | **401 Invalid API Key** on every call |
+| same key on `https://api.xiaomimimo.com/v1` (the official host) | **200**, `mimo-v2.6-flash` answers, tiny call 1-2 s |
+| real rewrite on `mimo-v2.6-flash`, compact prompt | 4 / 8 / 11 / 12 / 16 / 18 / 19 / 24 / 32 s, outliers over 45 s |
+| engine's per-call deadline (v46) | 25 s floor |
+| PesatRouter `pesat-pro` / `pesat-flash`, rewrite prompt | ~20 s, `finish_reason: length`, content starts with `Here's a thinking process:` (no usable rewrite) |
+
+So: the Mimo key/host in the local config was dead, the engine hid the 401 as `Empty content`, the only working fallback returned a reasoning dump, and the 25 s deadline cut real Mimo answers. Every run looked like an abort.
+
+### Changes (v47)
+- **Mimo is the chain.** `callLLM` uses Mimo alone when a Mimo key exists; PesatRouter only when no Mimo key is set. Same for the guarded edit passes (they no longer burn 18 s on Pesat first).
+- **Official setup only:** the config fallback accepts `https://api.xiaomimimo.com/v1` and nothing else, so a stale `token-plan-*` host is ignored.
+- **Deadline:** 60 s for the rewrite, 30 s for a guarded edit, and `__runDeadlineAt` caps every call by what is left of the run budget.
+- **Run budget armed before pass 1** (`timeBudgetMs`, worker uses 85 000 ms): chunk batches stop when less than 30 s remain, the first and last detector scans are skipped under 20 s / 12 s, and optional passes need 40 s of room.
+- **Honest failure:** HTTP errors are named (`LLM call failed (401): Invalid API Key`) instead of `Empty content`; a run where every model failed twice throws `REWRITE_UNAVAILABLE` with a clear message and refunds the credit.
+- **Partial runs are visible:** `loops.failedChunks` counts blocks kept as written, `totalCalls` no longer counts them, and the UI warns `N paragraph(s) were not rewritten (time limit)`.
+- **Test 20 + 21** cover the deadline scope, refund, failed chunks, budget order, and the Mimo host.
+
+### Gates
+`build_worker.js` (201 850 bytes), `--check worker.js`, `npm run check:worker` PASS, unit **21/21**, parity ALL OK, restore-headings PASS, budget guard check PASS (700-word doc, 1 s budget: returns a partial result in 59 ms, nothing thrown).
+
+### Live runs (real Mimo key, `mimo-v2.6-flash`)
+- 150-word sample: **28 s**, `loops {pass1Calls:1, repairCalls:1, totalCalls:2}`, sentence repair 6/6 applied, `formatIssues: []`, numbers kept.
+- Earlier run with the voice pass: 82 s, finished with output. After the 40 s gate the voice pass is no longer started without room.
+
+### Open / next
+- **Deployed worker still has the old Mimo secret.** `MIMO_API_KEY` must be set on the Worker (`npx wrangler secret put MIMO_API_KEY`) before the live site can use Mimo. Deploy not run.
+- Local runs need `MIMO_API_KEY` in the shell: the zcode config on this machine holds an invalid key on the wrong host.
+- Long docs (over 600 words) are not re-verified live since v47.
+
+## 2026-12-15 — audit: why a rewrite can abort (3 fixes, no deploy)
+
+- **Status:** code + gates done. NOT committed, NOT deployed. Version log not bumped.
+- **Question:** why can the rewrite tool abort in the middle of a run?
+
+### Causes found (code evidence)
+
+| # | Cause | Where |
+|---|---|---|
+| 1 | The per-call deadline was cleared as soon as the response *headers* arrived. `res.json()` then had no deadline, so a provider that sent headers and trickled the body held the run until the platform cut the request. No error came from our code, so it looked like a self-aborted rewrite. | `worker.js` `callLLM` (v46) |
+| 2 | Pass 1 has **no run-level deadline**. The 90 s budget starts *after* pass 1 and only gates the optional passes. A 2.2k-word doc = ~6 chunks, 3 at a time, up to 60 s each, plus 2 live scans and a repair call: well above the edge's ~100 s request limit, so the browser/proxy drops the request. | `autoLoopHumanize` (`budgetMs`, `startedAt`) |
+| 3 | One attempt per model in `callLLM`, and the ≤600-word path retries pass 1 only once. Two failures in a row return a 500 with the raw provider text (`Deadline on …`, `Empty content from …`). | `callLLM`, single-call path |
+| 4 | On the chunk path a failed chunk keeps the original text after one retry, with no flag in the response. The output looks like a clean run, but some paragraphs were never rewritten. | chunk catch block |
+| 5 | The credit was charged before the run and **never refunded** when the run failed. | auto-loop route (worker + local server) |
+
+### Classification (gsd-audit-fix, default severity medium, max 5)
+
+| # | Finding | Severity | Classification |
+|---|---|---|---|
+| F-01 | Deadline cleared at the headers → unbounded body read | high | auto-fixable — fixed |
+| F-02 | No run-level deadline for pass 1; long docs hit the ~100 s edge limit | high | manual-only — needs an async job/queue or streaming |
+| F-03 | Credit charged, no refund on failure | high | auto-fixable — fixed |
+| F-04 | Failed chunk stays unrewritten with no signal | medium | auto-fixable — fixed (`loops.failedChunks`) |
+| F-05 | Raw provider error text reaches the UI as the failure message | medium | manual-only — needs a message policy |
+
+### Fixes applied
+- `callLLM` (builder + rebuilt worker): the abort timer now stays armed until the body is read, via `try { … } finally { clearTimeout(timer); }` around fetch, `res.text()` and `res.json()`. `const res` is declared inside that scope (a patch slip made `res` a bare assignment; Test 20 now guards it).
+- Auto-loop route (builder + rebuilt worker + `engine/server.js`): `user` is hoisted so the catch can give the charge back (`auto-loop refund (failed run)`). A failed run no longer costs 10 credits.
+- `autoLoopHumanize` (engine + builder + rebuilt worker): `loops.failedChunks` counts chunks that fell back to the original, so a partial rewrite is visible in the report.
+- `engine/test.unit.js`: Test 20 asserts the deadline scope, the refund inside the catch, and `failedChunks` in all three artifacts.
+
+### Gates
+`node build_worker.js` (198,492 bytes), `node --check worker.js`, `npm run check:worker` PASS, unit **20/20**, parity ALL OK, restore-headings PASS.
+
+### Not done / next
+- No live run: not proven against a real provider, and the timer fix is only visible under a trickling reply.
+- F-02 is the top remaining cause of an aborted long rewrite. Options: a Durable Object job with polling (the UI already polls `/api/progress`), or skip the remaining chunk batches when the run passes ~80 s and report `failedChunks`.
+- Not committed or deployed. Deploy needs the user's OK (`npx wrangler deploy`).
+
 ## 2026-12-14 — v46: fewer loops, ZeroGPT score is advisory again
 
 - **Status:** shipped. Commit `049ddc9`, pushed to `main`, deployed.

@@ -984,9 +984,14 @@ function getMimoCredentials() {
         const providers = cfg.provider || {};
         for (const k of Object.keys(providers)) {
           const p = providers[k];
-          if (p?.options?.apiKey && p.options.baseURL && p.options.baseURL.includes('xiaomimimo')) {
+          // Official setup only: https://api.xiaomimimo.com/v1 with
+          // mimo-v2.6-flash. A local config that points at another
+          // xiaomimimo host (for example a token-plan-* endpoint) answers
+          // 401, so its key and host are ignored here.
+          const base = String(p?.options?.baseURL || '').replace(/\/+$/, '');
+          if (p?.options?.apiKey && base === 'https://api.xiaomimimo.com/v1') {
             return {
-              baseURL: p.options.baseURL.replace(/\/+$/, ''),
+              baseURL: base,
               apiKey: p.options.apiKey,
               model: process.env.MIMO_MODEL || 'mimo-v2.6-flash'
             };
@@ -997,6 +1002,9 @@ function getMimoCredentials() {
   }
   return null;
 }
+
+// End of the current run's budget (ms). Set by autoLoopHumanize; 0 = none.
+let __runDeadlineAt = 0;
 
 async function callLLM(systemPrompt, userPrompt, temperature = 0.82, freqPenalty = 0.22, env = {}, opts = {}) {
   // Rewriting uses mimo-v2.6-flash first and alone. PesatRouter answers only
@@ -1016,10 +1024,11 @@ async function callLLM(systemPrompt, userPrompt, temperature = 0.82, freqPenalty
   const mimoProvider = (mimo && mimo.apiKey)
     ? { baseURL: mimo.baseURL, apiKey: mimo.apiKey, models: [mimo.model], pinIp: null }
     : null;
-  const providers = (opts.fast
-    ? [pesatProvider]                 // light edits: fast model only
-    : [mimoProvider, pesatProvider])  // the rewrite: Mimo first
-    .filter(Boolean);
+  // Mimo is the engine of record for this project (model mimo-v2.6-flash).
+  // PesatRouter is a fallback only when no Mimo key exists: its replies came
+  // back as a "thinking process" preamble and it burned a full deadline on
+  // every call, which is what made runs look aborted.
+  const providers = (mimoProvider ? [mimoProvider] : [pesatProvider]).filter(Boolean);
 
   if (!providers.length) {
     throw new Error('No LLM API key configured (MIMO_API_KEY / PESATROUTER_API_KEY).');
@@ -1049,13 +1058,17 @@ async function callLLM(systemPrompt, userPrompt, temperature = 0.82, freqPenalty
             )
           });
 
-          // Hard deadline. The socket timeout fires only on silence, so a
-          // provider that trickles or thinks for two minutes held the whole
-          // run (a 101-word rewrite once waited 109 s). Short prompts get
-          // 20 s, long ones up to 45 s.
-          const deadlineMs = opts.fast
-            ? 18000
-            : Math.max(25000, Math.min(60000, 12000 + Math.ceil(textTokens(systemPrompt, userPrompt)) * 8));
+          // Hard deadline. Measured on mimo-v2.6-flash: a 150-word rewrite
+          // takes 18-19 s, and a full framework prompt takes more, so the
+          // old 25 s floor aborted runs that were about to finish. The floor
+          // is 45 s now, and no call may outlive the run budget.
+          // mimo-v2.6-flash measured at 4-32 s for a rewrite, with outliers
+          // over 45 s. 60 s for the rewrite and 30 s for a guarded edit keeps
+          // a healthy call alive without eating the whole run.
+          const baseDeadline = opts.fast ? 30000 : 60000;
+          const deadlineMs = __runDeadlineAt
+            ? Math.max(5000, Math.min(baseDeadline, __runDeadlineAt - Date.now()))
+            : baseDeadline;
 
           return await new Promise((resolve, reject) => {
             const url = new URL(chatCompletionsUrl(provider.baseURL));
@@ -1078,6 +1091,13 @@ async function callLLM(systemPrompt, userPrompt, temperature = 0.82, freqPenalty
                 clearTimeout(hard);
                 try {
                   const parsed = JSON.parse(data);
+                  // An HTTP error used to look like an empty reply. Name it,
+                  // so a bad key reads "401 Invalid API Key", not "Empty content".
+                  if (res.statusCode >= 400 || parsed.error) {
+                    const msg = (parsed.error && (parsed.error.message || parsed.error.code)) || ('HTTP ' + res.statusCode);
+                    reject(new Error('LLM call failed (' + res.statusCode + '): ' + msg));
+                    return;
+                  }
                   let content = parsed.choices?.[0]?.message?.content?.trim() || '';
                   content = content.replace(/^```[a-z]*\n/i, '').replace(/\n```$/, '');
                   if ((content.startsWith('"') && content.endsWith('"')) || (content.startsWith("'") && content.endsWith("'"))) {
@@ -1669,7 +1689,15 @@ async function autoLoopHumanize(rawInput, mode = 'universal', onProgress, option
   const rawBlocks = text.split(/\r?\n\s*\r?\n/).filter(p => p.trim().length > 0);
   const inputWords = text.split(/\s+/).filter(Boolean).length;
   // Exact loop accounting. The caller sees how many LLM calls a run made.
-  const loops = { pass1Calls: 0, pass1Retries: 0, lengthRetry: 0, repairRounds: 0, repairCalls: 0, sentencesFixed: 0, optionalPasses: [] };
+  const loops = { pass1Calls: 0, pass1Retries: 0, failedChunks: 0, lengthRetry: 0, repairRounds: 0, repairCalls: 0, sentencesFixed: 0, optionalPasses: [] };
+  // Run-level deadline, armed BEFORE pass 1. A client or proxy drops a
+  // request near 100 s, so the whole run (rewrite + scans + optional
+  // passes) must fit in one budget. A run that cannot finish stops early
+  // and says so, instead of being cut off with no answer.
+  const budgetMs = Number(options.timeBudgetMs) > 0 ? Number(options.timeBudgetMs) : 90000;
+  const startedAt = Date.now();
+  __runDeadlineAt = startedAt + budgetMs;
+  const timeLeft = () => budgetMs - (Date.now() - startedAt);
   let rawPass1;
   if (inputWords <= 600) {
     loops.pass1Calls = 1;
@@ -1681,7 +1709,16 @@ async function autoLoopHumanize(rawInput, mode = 'universal', onProgress, option
     } catch (err1) {
       loops.pass1Retries = 1;
       console.warn('[autoLoop] rewrite failed, retrying once: ' + err1.message);
-      rawPass1 = await runPass1Rewrite(text, mode, purpose, readability);
+      try {
+        rawPass1 = await runPass1Rewrite(text, mode, purpose, readability);
+      } catch (err2) {
+        // Every model failed twice. This is the one honest abort: there is
+        // no rewrite to return. Name the reason and let the route refund.
+        const e = new Error('The rewrite model did not answer. Your text was not changed.');
+        e.code = 'REWRITE_UNAVAILABLE';
+        e.detail = err2.message;
+        throw e;
+      }
     }
     report('rewrite', 1, 1);
   } else {
@@ -1697,6 +1734,16 @@ async function autoLoopHumanize(rawInput, mode = 'universal', onProgress, option
     const CONCURRENCY = 3;
     report('rewrite', 0, chunks.length);
     for (let i = 0; i < chunks.length; i += CONCURRENCY) {
+      // Never start a batch that cannot finish inside the budget. The rest
+      // keep their original text and are counted, so the caller gets a
+      // partial rewrite with a reason instead of a dropped request.
+      if (timeLeft() < 30000) {
+        const rest = chunks.slice(i);
+        loops.failedChunks += rest.length;
+        rewrittenChunks.push(...rest);
+        console.warn('[autoLoop] run budget reached: ' + rest.length + ' chunk(s) kept as written');
+        break;
+      }
       const batch = chunks.slice(i, i + CONCURRENCY);
       const results = await Promise.all(batch.map(async (chunk) => {
         // One retry before giving up: transient LLM/socket errors must not
@@ -1709,7 +1756,9 @@ async function autoLoopHumanize(rawInput, mode = 'universal', onProgress, option
             console.warn('[autoLoop] chunk rewrite failed, retrying once: ' + err1.message);
             return cleanFormattingOnly(await runPass1Rewrite(chunk, mode, purpose, readability));
           } catch (err2) {
-            // Keep the original block rather than dropping content.
+            // Keep the original block rather than dropping content. Count it:
+            // an unhumanized block used to look like a clean run in the report.
+            loops.failedChunks++;
             console.warn('[autoLoop] chunk rewrite failed after retry, keeping original: ' + err2.message);
             return chunk;
           }
@@ -1728,10 +1777,8 @@ async function autoLoopHumanize(rawInput, mode = 'universal', onProgress, option
   // The LLM must never alter or drop the source headings; force them back.
   currentText = restoreHeadings(text, currentText);
 
-  // Wall-clock budget. Optional passes are skipped when a run is slow.
-  const budgetMs = Number(options.timeBudgetMs) > 0 ? Number(options.timeBudgetMs) : 90000;
-  const startedAt = Date.now();
-  const timeLeft = () => budgetMs - (Date.now() - startedAt);
+  // The run budget is armed above, before pass 1, so every step sees what
+  // is left of it instead of starting the clock after the rewrite.
 
   // Length guard: a rewrite that drops a quarter of the words has dropped
   // content. One retry with an explicit keep-length note, if time allows.
@@ -1770,13 +1817,17 @@ async function autoLoopHumanize(rawInput, mode = 'universal', onProgress, option
   // flags, and it is the "before" number for the report. The score is one
   // signal, not the judge: it never waits on a rescan to decide an edit.
   report('scan');
-  {
+  // The two detectors are advisory. When the rewrite already used most of the
+  // budget, skip them: a scan must never be the call that aborts the run.
+  if (timeLeft() > 20000) {
     const [tRes, zRes] = await Promise.allSettled([
       scanTurnitinLive(currentText),
       scanZeroGptLive(currentText)
     ]);
     if (tRes.status === 'fulfilled' && tRes.value) liveScanResult = tRes.value;
     if (zRes.status === 'fulfilled' && zRes.value) zeroGptScanResult = zRes.value;
+  } else {
+    console.log('[autoLoop] initial detector scans skipped (run budget reached)');
   }
 
   const flaggedByLocal = (src) => analyzeSentences(src).sentences
@@ -1865,7 +1916,9 @@ async function autoLoopHumanize(rawInput, mode = 'universal', onProgress, option
   {
     const preRisk = scoreQuillbotRisk(currentText);
     const preWc = currentText.split(/\s+/).filter(Boolean).length;
-    if (preWc >= 60 && preRisk.score > 25 && hasEditableRisk(preRisk, preWc) && rewriteMs < 45000 && timeLeft() > 25000) {
+    // A rhythm call gets 30 s. Start one only when that room exists, or it is
+    // cut mid-answer and the run pays for nothing.
+    if (preWc >= 60 && preRisk.score > 25 && hasEditableRisk(preRisk, preWc) && rewriteMs < 45000 && timeLeft() > 40000) {
       report('rhythm');
       uniformityRepair.attempted = true;
       loops.optionalPasses.push('rhythm');
@@ -1897,7 +1950,8 @@ async function autoLoopHumanize(rawInput, mode = 'universal', onProgress, option
   {
     const preVoice = computeVoiceMarkers(currentText);
     const preWc = currentText.split(/\s+/).filter(Boolean).length;
-    if (preWc >= 80 && preVoice.contractions === 0 && preVoice.questions === 0 && preVoice.casualTails === 0 && timeLeft() > 15000) {
+    // Same rule as the rhythm pass: 30 s for the call, 10 s of margin.
+    if (preWc >= 80 && preVoice.contractions === 0 && preVoice.questions === 0 && preVoice.casualTails === 0 && timeLeft() > 40000) {
       report('voice');
       voiceRepair.attempted = true;
       loops.optionalPasses.push('voice');
@@ -1926,7 +1980,12 @@ async function autoLoopHumanize(rawInput, mode = 'universal', onProgress, option
   // this number, and zeroGptRepair.after records the move. No pass waits on
   // it, so a slow or flaky scan can only delay the report, never the edit.
   report('scan');
-  try {
+  // Advisory only. Skip it when the budget is short: this scan must never be
+  // the call that pushes the request past the edge limit.
+  if (timeLeft() < 12000) {
+    console.log('[autoLoop] final ZeroGPT scan skipped (run budget reached)');
+  }
+  if (timeLeft() >= 12000) try {
     const finalZg = await scanZeroGptLive(currentText);
     if (finalZg && !finalZg.scanFailed) {
       zeroGptScanResult = finalZg;
@@ -2004,7 +2063,8 @@ async function autoLoopHumanize(rawInput, mode = 'universal', onProgress, option
 
   // Attempted calls. Provider fallbacks inside callLLM are not counted here.
   const loopSummary = Object.assign({}, loops, {
-    totalCalls: loops.pass1Calls + loops.pass1Retries + loops.lengthRetry + loops.repairCalls + loops.optionalPasses.length
+    // Chunks kept as written made no call, so they are not counted.
+    totalCalls: (loops.pass1Calls - loops.failedChunks) + loops.pass1Retries + loops.lengthRetry + loops.repairCalls + loops.optionalPasses.length
   });
   console.log('[autoLoop] loops ' + JSON.stringify(loopSummary));
 

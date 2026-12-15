@@ -235,6 +235,7 @@ const server = http.createServer(async (req, res) => {
 
   if (req.method === 'POST' && (req.url === '/api/auto-loop-humanize' || req.url === '/api/humanizer/auto-loop-humanize')) {
     let id = null;
+    let user = null;
     try {
       const { text, mode, jobId } = JSON.parse((await readBody(req)) || '{}');
       id = typeof jobId === 'string' && jobId ? jobId : 'job_' + Date.now();
@@ -247,7 +248,7 @@ const server = http.createServer(async (req, res) => {
       }
 
       // Charge logged-in users before the run; refuse when out of credits.
-      const user = await currentUser(store, cookieOf(req), authOf(req));
+      user = await currentUser(store, cookieOf(req), authOf(req));
       if (user) {
         const credits = await ensureCredits(store, user.id);
         if (credits.balance < RUN_COST) return json(res, 402, { error: 'Insufficient credits' });
@@ -260,14 +261,23 @@ const server = http.createServer(async (req, res) => {
         job.phase = p.phase;
         job.done = p.done;
         job.total = p.total;
-      });
+      }, { timeBudgetMs: 85000 });
       job.doneFlag = true;
       const credits = user ? await ensureCredits(store, user.id) : null;
       return json(res, 200, Object.assign({}, result, credits ? { credits: credits.balance } : {}));
     } catch (err) {
       const job = id && progressJobs.get(id);
       if (job) { job.error = err.message; job.doneFlag = true; }
-      return json(res, 500, { error: err.message });
+      // A failed run must not keep the charge.
+      try {
+        if (user) {
+          const c = await ensureCredits(store, user.id);
+          c.balance += RUN_COST;
+          c.history.push({ at: new Date().toISOString(), delta: RUN_COST, reason: 'auto-loop refund (failed run)' });
+          await store.put('credit:' + user.id, c);
+        }
+      } catch (e) {}
+      return json(res, 500, { error: err.message, code: err.code || null, detail: err.detail || null });
     }
   }
 

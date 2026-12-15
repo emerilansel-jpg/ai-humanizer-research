@@ -500,6 +500,58 @@ function test(name, fn) {
     assert.strictEqual(assessZeroGptRepair(pre, pre, edited).applied, true, 'a safe edit must pass');
   });
 
+
+  await test('Test 20: aborted rewrite fixes (deadline, refund, failed chunks)', () => {
+    const root = path.join(__dirname, '..');
+    for (const rel of ['build_worker.js', 'worker.js']) {
+      const src = fs.readFileSync(path.join(root, rel), 'utf8');
+      assert(/const parsed = await res\.json\(\);[\s\S]{0,900}clearTimeout\(timer\);/.test(src), `${rel} must read the body before it clears the deadline`);
+      assert(src.includes('const res = await fetch(chatCompletionsUrl'), `${rel} must declare res inside the deadline scope`);
+      assert(!/clearTimeout\(timer\);\s*\}\s*if \(!res\.ok\)/.test(src), `${rel} must not clear the deadline at the headers`);
+      assert(src.includes('auto-loop refund (failed run)'), `${rel} must refund the credit when the run fails`);
+      assert(src.includes('failedChunks'), `${rel} must count chunks that stayed unrewritten`);
+    }
+    for (const rel of ['build_worker.js', 'worker.js', 'engine/server.js']) {
+      const src = fs.readFileSync(path.join(root, rel), 'utf8');
+      assert(/if \(job\) \{ job\.error = err\.message; job\.doneFlag = true; \}[\s\S]{0,700}refund/.test(src), `${rel} must refund inside the failure path`);
+    }
+    const eng = fs.readFileSync(path.join(root, 'engine/humanizer.js'), 'utf8');
+    assert(eng.includes('failedChunks: 0'), 'engine loops must start failedChunks at 0');
+    assert(eng.includes('loops.failedChunks++'), 'engine must count a chunk that falls back');
+  });
+
+
+  await test('Test 21: run budget and honest aborts (v47)', () => {
+    const root = path.join(__dirname, '..');
+    for (const rel of ['engine/humanizer.js', 'build_worker.js', 'worker.js']) {
+      const src = fs.readFileSync(path.join(root, rel), 'utf8');
+      const passStart = src.indexOf('if (inputWords <= 600) {');
+      const budgetAt = src.indexOf('const budgetMs = Number(options.timeBudgetMs)');
+      assert(passStart > 0 && budgetAt > 0 && budgetAt < passStart, `${rel} must arm the run budget before pass 1`);
+      assert(src.includes('if (timeLeft() < 30000)'), `${rel} must not start a chunk batch that cannot finish`);
+      assert(src.includes('REWRITE_UNAVAILABLE'), `${rel} must name the one honest abort reason`);
+      assert(src.includes('final ZeroGPT scan skipped'), `${rel} must skip the advisory scan under budget`);
+      assert(src.includes('initial detector scans skipped'), `${rel} must skip the first scans under budget`);
+      assert(src.includes('(loops.pass1Calls - loops.failedChunks)'), `${rel} must not count unwritten chunks as calls`);
+      assert(src.includes('__runDeadlineAt'), `${rel} must cap a call by the run budget`);
+      assert(src.includes('opts.fast ? 30000 : 60000'), `${rel} must allow 60 s for a real Mimo rewrite`);
+      assert(src.includes('timeLeft() > 40000'), `${rel} must not start a 30 s pass without room for it`);
+    }
+    for (const rel of ['build_worker.js', 'worker.js', 'engine/server.js']) {
+      const src = fs.readFileSync(path.join(root, rel), 'utf8');
+      assert(src.includes('timeBudgetMs: 85000'), `${rel} must run inside the edge budget`);
+      assert(src.includes('code: err.code || null'), `${rel} must return the abort reason to the caller`);
+    }
+    // Mimo setup: official host and model only, and HTTP errors are named.
+    const engSrc = fs.readFileSync(path.join(root, 'engine/humanizer.js'), 'utf8');
+    assert(engSrc.includes("base === 'https://api.xiaomimimo.com/v1'"), 'engine must accept only the official Mimo host');
+    assert(engSrc.includes('mimo-v2.6-flash'), 'engine must default to mimo-v2.6-flash');
+    assert(engSrc.includes('LLM call failed ('), 'engine must name an HTTP error instead of Empty content');
+    const html = fs.readFileSync(path.join(root, 'engine/index.html'), 'utf8');
+    assert(html.includes('were not rewritten'), 'UI must tell the user when a run is partial');
+    assert(fs.readFileSync(path.join(root, 'worker.js'), 'utf8').includes('were not rewritten'), 'compiled worker must carry the partial-run warning');
+  });
+
   console.log('\nALL DETERMINISTIC UNIT TESTS PASSED.');
 })().catch(err => {
   console.error(err);
