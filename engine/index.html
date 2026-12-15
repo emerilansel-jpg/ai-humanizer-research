@@ -551,7 +551,10 @@
         // Partial run: chunks that stayed as written when the time budget ran out.
         var partialChunks = (data.loops && data.loops.failedChunks) || 0;
         if (fw && partialChunks > 0) {
-          fw.textContent = '⚠ ' + partialChunks + ' paragraph(s) were not rewritten (time limit). Run again to finish them.';
+          var why = (data.loops && data.loops.chunkErrors && data.loops.chunkErrors[0]) || '';
+          fw.textContent = '⚠ ' + partialChunks + ' paragraph(s) were not rewritten'
+            + (why ? ' (' + why + ')' : ' (time limit)')
+            + '. Run again to finish them.';
           fw.style.display = 'block';
         }
 

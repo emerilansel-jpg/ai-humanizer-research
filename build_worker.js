@@ -754,6 +754,9 @@ let __runDeadlineAt = 0;
 
 async function callLLM(systemPrompt, userPrompt, temperature = 0.82, freqPenalty = 0.22, env = {}, opts = {}) {
   const estTokens = (systemPrompt + ' ' + userPrompt).length / 4 * 1.15 + 50;
+  // Timer for the per-call log line. Declared at function scope so both the
+  // success and the failure branch can read it.
+  const callStartedAt = Date.now();
   const completionBudget = Math.max(900, Math.min(8192, Math.ceil(estTokens * 1.6) + 400));
 
   // Rewriting uses mimo-v2.6-flash first and alone. PesatRouter answers only
@@ -805,9 +808,11 @@ async function callLLM(systemPrompt, userPrompt, temperature = 0.82, freqPenalty
         // the old 25 s floor aborted runs that were about to finish. The
         // floor is 45 s now, and no call may outlive the run budget.
         // mimo-v2.6-flash measured at 4-32 s for a rewrite, with outliers
-        // over 45 s. 60 s for the rewrite and 30 s for a guarded edit keeps
-        // a healthy call alive without eating the whole run.
-        const baseDeadline = opts.fast ? 30000 : 60000;
+        // over 45 s, and a 300-word chunk with the full framework prompt
+        // measured over 60 s ("Deadline on mimo-v2.6-flash" on every chunk
+        // of a 732-word run). 75 s for the rewrite and 30 s for a guarded
+        // edit keeps a healthy call alive without eating the whole run.
+                  const baseDeadline = opts.fast ? 30000 : 90000;
         const deadlineMs = __runDeadlineAt
           ? Math.max(5000, Math.min(baseDeadline, __runDeadlineAt - Date.now()))
           : baseDeadline;
@@ -839,12 +844,21 @@ async function callLLM(systemPrompt, userPrompt, temperature = 0.82, freqPenalty
         if ((content.startsWith('"') && content.endsWith('"')) || (content.startsWith("'") && content.endsWith("'"))) {
           content = content.slice(1, -1).trim();
         }
-        if (content) return content;
+        if (content) {
+          // One line per call. The run report shows what failed, and this line
+          // shows how long a healthy call took (read with wrangler tail).
+          console.log('[callLLM] ' + model + ' ok in ' + (Date.now() - callStartedAt) + ' ms, '
+            + content.split(/\\s+/).filter(Boolean).length + ' words out, '
+            + Math.ceil(estTokens) + ' prompt tokens');
+          return content;
+        }
         } finally {
           clearTimeout(timer);
         }
       } catch (err) {
         lastErr = err;
+        console.warn('[callLLM] ' + provider.baseURL + ' failed after '
+          + (Date.now() - callStartedAt) + ' ms: ' + err.message);
       }
     }
   }
@@ -1221,6 +1235,37 @@ function splitBlocksForRewrite(blocks, maxWords = 450) {
   return out;
 }
 
+// Group small paragraph blocks into larger chunks before splitting. A doc
+// with 15 short paragraphs used to make 15 separate model calls, and one call
+// costs 16-40 s on Mimo, so most of the document never got rewritten inside
+// the run budget. Paragraphs stay separated by a blank line, which is the
+// shape the single-call path already sends (up to 600 words, many paragraphs).
+function groupBlocksForRewrite(blocks, maxWords = 300) {
+  const count = (s) => s.trim().split(/\\s+/).filter(Boolean).length;
+  const out = [];
+  let cur = '';
+  let curWords = 0;
+  for (const b of blocks) {
+    const w = count(b);
+    // A heading deserves its own call: it is restored verbatim anyway.
+    if (/^#{1,6}\\s/.test(b.trim())) {
+      if (cur) { out.push(cur); cur = ''; curWords = 0; }
+      out.push(b);
+      continue;
+    }
+    if (cur && curWords + w > maxWords) {
+      out.push(cur);
+      cur = b;
+      curWords = w;
+      continue;
+    }
+    cur = cur ? cur + '\\n\\n' + b : b;
+    curWords += w;
+  }
+  if (cur) out.push(cur);
+  return out;
+}
+
 // Detect non-English words that commonly leak when the input is Indonesian
 // or mixed-language. Returns the matched words (empty array = clean).
 function detectNonEnglish(text) {
@@ -1478,7 +1523,7 @@ async function autoLoopHumanize(rawInput, mode = 'universal', env = {}, onProgre
   const rawBlocks = text.split(/\\r?\\n\\s*\\r?\\n/).filter(p => p.trim().length > 0);
   const inputWords = text.split(/\\s+/).filter(Boolean).length;
   // Exact loop accounting. The caller sees how many LLM calls a run made.
-  const loops = { pass1Calls: 0, pass1Retries: 0, failedChunks: 0, lengthRetry: 0, repairRounds: 0, repairCalls: 0, sentencesFixed: 0, optionalPasses: [] };
+  const loops = { pass1Calls: 0, pass1Retries: 0, failedChunks: 0, chunkErrors: [], lengthRetry: 0, repairRounds: 0, repairCalls: 0, sentencesFixed: 0, optionalPasses: [] };
   // Run-level deadline, armed BEFORE pass 1. A client or proxy drops a
   // request near 100 s, so the whole run (rewrite + scans + optional
   // passes) must fit in one budget. A run that cannot finish stops early
@@ -1487,6 +1532,10 @@ async function autoLoopHumanize(rawInput, mode = 'universal', env = {}, onProgre
   const startedAt = Date.now();
   __runDeadlineAt = startedAt + budgetMs;
   const timeLeft = () => budgetMs - (Date.now() - startedAt);
+  // The polish passes get a smaller window than the rewrite itself. With the
+  // 240 s budget a slow 177-word run spent 226 s on scans, a length retry and
+  // a voice pass. A rewrite that is still running keeps its full budget.
+  const softLeft = () => Math.min(timeLeft(), (startedAt + 90000) - Date.now());
   let rawPass1;
   if (inputWords <= 600) {
     loops.pass1Calls = 1;
@@ -1510,16 +1559,19 @@ async function autoLoopHumanize(rawInput, mode = 'universal', env = {}, onProgre
     }
     report('rewrite', 1, 1);
   } else {
-    const chunks = splitBlocksForRewrite(rawBlocks);
+    const chunks = splitBlocksForRewrite(groupBlocksForRewrite(rawBlocks));
     loops.pass1Calls = chunks.length;
     const rewrittenChunks = [];
     // Parallel chunk rewrite (bounded concurrency): each chunk is an
     // independent LLM call. Running them sequentially made a 2.2k-word doc
     // take 8-10 minutes; bounded parallelism cuts that to ~2 rounds of
-    // wall-clock time without exhausting sockets (max 3 in flight).
-    // Mimo answers one call at a time, so total time tracks the call count.
-    // Chunks stay large: a 600-word document is a single call.
-    const CONCURRENCY = 3;
+    // wall-clock time without exhausting sockets (8 in flight).
+    // Measured in the Worker: 3 chunk calls in one wave came back 37 s, 75 s
+    // and 75 s, and the two slow ones were killed by the old 75 s deadline.
+    // Calls from the Worker are far slower than the same calls from a laptop,
+    // so every chunk goes out in one wave with a 90 s deadline: one wave plus
+    // a retry fits the 240 s run budget.
+    const CONCURRENCY = 8;
     report('rewrite', 0, chunks.length);
     for (let i = 0; i < chunks.length; i += CONCURRENCY) {
       // Never start a batch that cannot finish inside the budget. The rest
@@ -1540,11 +1592,26 @@ async function autoLoopHumanize(rawInput, mode = 'universal', env = {}, onProgre
           return cleanFormattingOnly(await runPass1Rewrite(chunk, mode, env, purpose, readability));
         } catch (err1) {
           loops.pass1Retries++;
+          // A same-size retry hits the same wall: a 300-word call from the
+          // Worker measured 37-90 s, while a 45-word call answered in 4 s.
+          // Halve the chunk instead, and only fall back to a full retry when
+          // the chunk cannot be split.
+          console.warn('[autoLoop] chunk rewrite failed, splitting it: ' + err1.message);
           try {
+            const chunkWords = chunk.trim().split(/\\s+/).filter(Boolean).length;
+            const halves = splitBlocksForRewrite([chunk], Math.max(80, Math.floor(chunkWords / 2)));
+            if (halves.length > 1 && timeLeft() > 25000) {
+              const parts = await Promise.all(halves.map(h => runPass1Rewrite(h, mode, env, purpose, readability)));
+              return cleanFormattingOnly(parts.join('\\n\\n'));
+            }
             return cleanFormattingOnly(await runPass1Rewrite(chunk, mode, env, purpose, readability));
           } catch (err2) {
             // Count the block that stayed unrewritten; the report must show it.
             loops.failedChunks++;
+            // Keep the reason. A silent fallback looked like a clean run, and
+            // the caller had no way to tell a slow call from a broken one.
+            if (loops.chunkErrors.length < 5) loops.chunkErrors.push(err2.message);
+            console.warn('[autoLoop] chunk rewrite failed after retry, keeping original: ' + err2.message);
             return chunk;
           }
         }
@@ -1569,7 +1636,7 @@ async function autoLoopHumanize(rawInput, mode = 'universal', env = {}, onProgre
   {
     const inW = text.split(/\\s+/).filter(Boolean).length;
     const outW = currentText.split(/\\s+/).filter(Boolean).length;
-    if (inW >= 80 && outW < inW * 0.75 && timeLeft() > 45000) {
+    if (inW >= 80 && outW < inW * 0.75 && softLeft() > 45000) {
       loops.lengthRetry = 1;
       report('rewrite', 0, 1);
       try {
@@ -1602,7 +1669,7 @@ async function autoLoopHumanize(rawInput, mode = 'universal', env = {}, onProgre
   report('scan');
   // The two detectors are advisory. When the rewrite already used most of the
   // budget, skip them: a scan must never be the call that aborts the run.
-  if (timeLeft() > 20000) {
+  if (softLeft() > 20000) {
     const [tRes, zRes] = await Promise.allSettled([
       scanTurnitinLive(currentText),
       scanZeroGptLive(currentText)
@@ -1635,7 +1702,7 @@ async function autoLoopHumanize(rawInput, mode = 'universal', env = {}, onProgre
   }
 
   let zeroGptRepair = { attempted: false, applied: false, flagged: 0, before: null, after: null, reason: null };
-  if (flagged.length > 0 && timeLeft() > 25000) {
+  if (flagged.length > 0 && softLeft() > 25000) {
     const batch = flagged;
     loops.repairRounds = 1;
     loops.repairCalls = 1;
@@ -1669,7 +1736,7 @@ async function autoLoopHumanize(rawInput, mode = 'universal', env = {}, onProgre
   // assessNumberRepair, so this can never fabricate data into the outline.
   let numberRepair = { attempted: false, applied: false, restored: [], remaining: [] };
   const preRepairFidelity = checkFidelity(text, currentText);
-  if (!preRepairFidelity.numbersPreserved && preRepairFidelity.missingNumbers.length > 0 && timeLeft() > 20000) {
+  if (!preRepairFidelity.numbersPreserved && preRepairFidelity.missingNumbers.length > 0 && softLeft() > 20000) {
     report('repair');
     numberRepair.attempted = true;
     loops.optionalPasses.push('numbers');
@@ -1701,7 +1768,7 @@ async function autoLoopHumanize(rawInput, mode = 'universal', env = {}, onProgre
     const preWc = currentText.split(/\\s+/).filter(Boolean).length;
     // A rhythm call gets 30 s. Start one only when that room exists, or it is
     // cut mid-answer and the run pays for nothing.
-    if (preWc >= 60 && preRisk.score > 25 && hasEditableRisk(preRisk, preWc) && rewriteMs < 45000 && timeLeft() > 40000) {
+    if (preWc >= 60 && preRisk.score > 25 && hasEditableRisk(preRisk, preWc) && rewriteMs < 45000 && softLeft() > 40000) {
       report('rhythm');
       uniformityRepair.attempted = true;
       loops.optionalPasses.push('rhythm');
@@ -1731,7 +1798,7 @@ async function autoLoopHumanize(rawInput, mode = 'universal', env = {}, onProgre
     const preVoice = computeVoiceMarkers(currentText);
     const preWc = currentText.split(/\\s+/).filter(Boolean).length;
     // Same rule as the rhythm pass: 30 s for the call, 10 s of margin.
-    if (preWc >= 80 && preVoice.contractions === 0 && preVoice.questions === 0 && preVoice.casualTails === 0 && timeLeft() > 40000) {
+    if (preWc >= 80 && preVoice.contractions === 0 && preVoice.questions === 0 && preVoice.casualTails === 0 && softLeft() > 40000) {
       report('voice');
       voiceRepair.attempted = true;
       loops.optionalPasses.push('voice');
@@ -1762,10 +1829,10 @@ async function autoLoopHumanize(rawInput, mode = 'universal', env = {}, onProgre
   report('scan');
   // Advisory only. Skip it when the budget is short: this scan must never be
   // the call that pushes the request past the edge limit.
-  if (timeLeft() < 12000) {
+  if (softLeft() < 12000) {
     console.log('[autoLoop] final ZeroGPT scan skipped (run budget reached)');
   }
-  if (timeLeft() >= 12000) try {
+  if (softLeft() >= 12000) try {
     const finalZg = await scanZeroGptLive(currentText);
     if (finalZg && !finalZg.scanFailed) {
       zeroGptScanResult = finalZg;
@@ -2174,7 +2241,7 @@ export default {
           job.phase = p.phase;
           job.done = p.done;
           job.total = p.total;
-        }, { purpose, readability, timeBudgetMs: 85000 });
+        }, { purpose, readability, timeBudgetMs: 240000 });
         job.doneFlag = true;
         const creditsAfter = user ? await ensureCredits(env, user.id) : null;
         return new Response(JSON.stringify(Object.assign({}, result, creditsAfter ? { credits: creditsAfter.balance } : {})), {

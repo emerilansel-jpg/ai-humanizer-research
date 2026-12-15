@@ -261,7 +261,7 @@ const server = http.createServer(async (req, res) => {
         job.phase = p.phase;
         job.done = p.done;
         job.total = p.total;
-      }, { timeBudgetMs: 85000 });
+      }, { timeBudgetMs: 240000 });
       job.doneFlag = true;
       const credits = user ? await ensureCredits(store, user.id) : null;
       return json(res, 200, Object.assign({}, result, credits ? { credits: credits.balance } : {}));

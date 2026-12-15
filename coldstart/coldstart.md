@@ -1,5 +1,20 @@
 # Coldstart — AI Humanizer Engine & Research
 
+## 2026-12-15 — v48: long documents finished, chunk reasons, no silent abort
+
+- **User report:** "toolnya masih failed ... kena aborted". Git was already pushed (`20c0b4a` = `origin/main`) and the Worker was live, so the failure was real work loss, not a stale deploy.
+- **Reproduced:** 732-word document, 15 short paragraphs -> `pass1Calls:15, failedChunks:11`. Each paragraph was its own model call, and 15 calls cannot fit any run budget.
+- **Measured root causes (Worker, `wrangler tail`):**
+  - One 300-word chunk call: **37 s**; two other chunks in the same wave hit the **75 s** deadline (`The operation was aborted`).
+  - The same 3 calls from a laptop: 13.9 s each. The Worker -> Mimo route is much slower than the user's route.
+  - A 45-word run: **8.7 s** total. Small calls are fast; big calls are the problem.
+- **Fix:** small paragraphs are grouped into 300-word chunks (`groupBlocksForRewrite`), chunks run in one wave (`CONCURRENCY = 8`), a chunk that fails is **split in half and retried** instead of being retried at the same size, per-call deadline is 90 s, and the run budget is 240 s (an HTTP Worker has no wall-clock limit while the client stays connected — Cloudflare docs, Limits/Duration).
+- **Polish budget:** scans, length retry, rhythm and voice passes use `softLeft()` (90 s from start), because a 240 s budget let a 177-word run spend 226 s on extra passes.
+- **Honest reporting:** `loops.chunkErrors` names the reason a paragraph stayed as written, and the page shows it in the warning line.
+- **Gate:** unit 21/21, parity ALL OK, `check:worker` PASS, `node --check worker.js` OK.
+- **Live after the fix:** 202 words -> 73.8 s, `failedChunks:0`, 4 calls. 732 words -> 160 s and 0 failed on one run, 183 s with 1 paragraph kept on another run (Mimo latency is not stable; the reason is now reported).
+- **Still open:** `mimo-v2.6-flash` latency from Cloudflare varies 8-90 s per call, so a 700+ word document is slow and can still lose one paragraph. Options if this must be tight: retry only the lost paragraphs from the page, or move the model call off the Worker.
+
 ## 2026-12-15 — v47: Mimo-only rewrite, run budget, no silent abort
 
 - **Status:** gates PASS, live run PASS, committed `075e83a`, deployed, pushed.

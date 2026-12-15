@@ -534,12 +534,31 @@ function test(name, fn) {
       assert(src.includes('initial detector scans skipped'), `${rel} must skip the first scans under budget`);
       assert(src.includes('(loops.pass1Calls - loops.failedChunks)'), `${rel} must not count unwritten chunks as calls`);
       assert(src.includes('__runDeadlineAt'), `${rel} must cap a call by the run budget`);
-      assert(src.includes('opts.fast ? 30000 : 60000'), `${rel} must allow 60 s for a real Mimo rewrite`);
-      assert(src.includes('timeLeft() > 40000'), `${rel} must not start a 30 s pass without room for it`);
+      // 75 s: a 300-word chunk with the full framework prompt measured over
+      // 60 s, so every chunk of a 732-word run died on the old deadline.
+      assert(src.includes('opts.fast ? 30000 : 90000'), `${rel} must allow 90 s for a real Mimo rewrite`);
+      assert(src.includes('const CONCURRENCY = 8'), `${rel} must send every chunk out in one wave`);
+      assert(src.includes('groupBlocksForRewrite'), `${rel} must group small paragraphs into fewer calls`);
+      assert(src.includes('chunkErrors'), `${rel} must report why a chunk stayed unrewritten`);
+      assert(src.includes('chunk rewrite failed, splitting it'), `${rel} must halve a chunk before giving up on it`);
+    }
+    // A backslash written in build_worker.js must survive the template literal.
+    // The v48 call-log line shipped with /s+/ and an undefined timer name, and
+    // every chunk of a long run failed with "callStart is not defined".
+    for (const rel of ['worker.js', 'engine/humanizer.js']) {
+      const src = fs.readFileSync(path.join(root, rel), 'utf8');
+      assert(src.includes('callStartedAt'), `${rel} must time a call at function scope`);
+      assert(!/content\.split\(\/s\+\/\)/.test(src), `${rel} lost a regex escape in the call log`);
+      assert(src.includes('content.split(/\\s+/)'), `${rel} must split words on whitespace`);
+      assert(src.includes('softLeft() > 40000'), `${rel} must not start a 30 s pass without room for it`);
+      assert(src.includes('const softLeft = () =>'), `${rel} must cap the polish passes on their own clock`);
     }
     for (const rel of ['build_worker.js', 'worker.js', 'engine/server.js']) {
       const src = fs.readFileSync(path.join(root, rel), 'utf8');
-      assert(src.includes('timeBudgetMs: 85000'), `${rel} must run inside the edge budget`);
+      // 240 s, not 85 s: an HTTP Worker has no wall-clock limit while the
+      // client stays connected, and a 732-word run measured 86 s with chunks
+      // still aborted at the old budget.
+      assert(src.includes('timeBudgetMs: 240000'), `${rel} must give a long document room to finish`);
       assert(src.includes('code: err.code || null'), `${rel} must return the abort reason to the caller`);
     }
     // Mimo setup: official host and model only, and HTTP errors are named.
