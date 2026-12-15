@@ -1,8 +1,20 @@
 # Coldstart — AI Humanizer Engine & Research
 
+## 2026-12-15 — API keys removed from the public git history
+
+- **User ask:** remove the keys from public git history, but do not remove Mimo from the tool.
+- **Keys found in history:** `sk-sr7...` (Mimo, 19 hits) and `sk-pesat-...` (PesatRouter, 343 hits). Both were plain `[vars]` in `wrangler.toml`; the file was cleaned in v47 but git kept the old commits.
+- **Backup:** `git bundle create <temp>/humanizer-backup.bundle --all` (1.1 MB) before the rewrite. It still holds the old keys, so delete it when it is no longer needed.
+- **Rewrite:** `python -m pip install git-filter-repo`, then `python -m git_filter_repo --replace-text <temp>/replace.txt --force` with one `key==>REDACTED_*` line per key. The replace file lives in the temp folder, never in the repo.
+- **Push:** filter-repo drops the `origin` remote, so re-add it. `git push --force origin main` and `git push --force origin feat/stage-16-zerogpt-qa-optimization` (no tags exist).
+- **New hashes:** `main` = `2092e0f` (v48), `7c8fb72` (v47 secrets), `53f3c81` (v47 code). Every commit hash after `a029b6f` changed.
+- **Verified:** a fresh `git clone --mirror` of GitHub, then `git grep -o 'sk-[A-Za-z0-9_-]\{10,\}'` over all 70 commits -> **no match**. `wrangler secret list` still shows `MIMO_API_KEY` and `PESATROUTER_API_KEY`.
+- **Tool still uses Mimo:** live `POST /api/humanizer/auto-loop-humanize` -> 200 in **7.1 s**, text rewritten, `error: none`. The secret is not in the repo, so the rewrite did not touch it.
+- **Limits of the cleanup:** GitHub can still serve old commits by SHA until its cache clears (support can purge), and any clone or fork keeps a copy. Old clones must be reset (`0e08f20` -> `2092e0f`). Rotate both keys at the provider anyway, then run `npx wrangler secret put MIMO_API_KEY` and deploy.
+
 ## 2026-12-15 — v48: long documents finished, chunk reasons, no silent abort
 
-- **User report:** "toolnya masih failed ... kena aborted". Git was already pushed (`20c0b4a` = `origin/main`) and the Worker was live, so the failure was real work loss, not a stale deploy.
+- **User report:** "toolnya masih failed ... kena aborted". Git was already pushed (`main` matched the local HEAD) and the Worker was live, so the failure was real work loss, not a stale deploy.
 - **Reproduced:** 732-word document, 15 short paragraphs -> `pass1Calls:15, failedChunks:11`. Each paragraph was its own model call, and 15 calls cannot fit any run budget.
 - **Measured root causes (Worker, `wrangler tail`):**
   - One 300-word chunk call: **37 s**; two other chunks in the same wave hit the **75 s** deadline (`The operation was aborted`).
@@ -17,11 +29,11 @@
 
 ## 2026-12-15 — v47: Mimo-only rewrite, run budget, no silent abort
 
-- **Status:** gates PASS, live run PASS, committed `075e83a`, deployed, pushed.
+- **Status:** gates PASS, live run PASS, committed `075e83a` (now `53f3c81` after the history rewrite), deployed, pushed.
 - **Deploy:** `npx wrangler deploy` (wrangler 4.173.1) — Version ID `a7a2a1f2-e980-436f-930a-d4d12c4bee28`.
 - **Secrets:** `MIMO_API_KEY` and `PESATROUTER_API_KEY` are Worker secrets now. They were plain `[vars]` in `wrangler.toml` (plain text, in git). Bindings must be removed from `[vars]` before `wrangler secret put`, or the API answers `10053 binding already in use`.
 - **Live check (deployed, guest):** `POST /api/humanizer/auto-loop-humanize` -> HTTP 200 in **63.7 s**, `loops {pass1Calls:1, totalCalls:1, failedChunks:0}`, `formatIssues: []`, numbers kept, 178 words out. `/api/humanizer/health` 200.
-- **Security note:** both keys are still in public git history (Mimo key since `a029b6f`). Removing them from `[vars]` does not un-leak them. Rotate both keys at the provider.
+- **Security note (closed 2026-12-15):** both keys were in public git history since `a029b6f`. The history rewrite removed them (see the entry at the top). Rotate both keys at the provider anyway.
 - **User ask:** rewrite must be effective and efficient, and must not abort without a real reason. Stay on Mimo, model `mimo-v2.6-flash`.
 
 ### Root cause of the aborts (measured, not guessed)
