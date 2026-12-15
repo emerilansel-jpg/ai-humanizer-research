@@ -2,7 +2,11 @@
 
 ## 2026-12-15 — v47: Mimo-only rewrite, run budget, no silent abort
 
-- **Status:** gates PASS, live run PASS. NOT committed yet, NOT deployed.
+- **Status:** gates PASS, live run PASS, committed `075e83a`, deployed, pushed.
+- **Deploy:** `npx wrangler deploy` (wrangler 4.173.1) — Version ID `a7a2a1f2-e980-436f-930a-d4d12c4bee28`.
+- **Secrets:** `MIMO_API_KEY` and `PESATROUTER_API_KEY` are Worker secrets now. They were plain `[vars]` in `wrangler.toml` (plain text, in git). Bindings must be removed from `[vars]` before `wrangler secret put`, or the API answers `10053 binding already in use`.
+- **Live check (deployed, guest):** `POST /api/humanizer/auto-loop-humanize` -> HTTP 200 in **63.7 s**, `loops {pass1Calls:1, totalCalls:1, failedChunks:0}`, `formatIssues: []`, numbers kept, 178 words out. `/api/humanizer/health` 200.
+- **Security note:** both keys are still in public git history (Mimo key since `a029b6f`). Removing them from `[vars]` does not un-leak them. Rotate both keys at the provider.
 - **User ask:** rewrite must be effective and efficient, and must not abort without a real reason. Stay on Mimo, model `mimo-v2.6-flash`.
 
 ### Root cause of the aborts (measured, not guessed)
