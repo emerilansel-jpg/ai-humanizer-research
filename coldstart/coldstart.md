@@ -2,8 +2,11 @@
 
 ## 2026-12-16 — v49: QuillBot local score recalibrated on live 0% controls
 
-- **Status:** CODE DONE, gates PASS. Not deployed, not pushed. No live browser scan this session.
+- **Status:** DONE, gates PASS, committed + pushed + deployed. No live browser scan this session.
 - **User ask:** read coldstart, improve the formula, explain why the Wikipedia text is not AI-detected, and fix the QuillBot score (live QuillBot said 0% AI, the tool badge said 52% AI).
+- **Commit:** `52646c0` — pushed `44db900..52646c0 main -> main`.
+- **Deploy:** `npx wrangler deploy` OK (wrangler 4.174.0, upload 189.01 KiB / gzip 49.85 KiB). Version ID `d8ea2260-da36-4881-9ce1-4bd3f50d1ed0`. Routes: `ai-humanizer.emerilansel.workers.dev`, `jdpwriter.com/humanizer*`, `jdpwriter.com/api/humanizer*`.
+- **Live check:** `GET https://ai-humanizer.emerilansel.workers.dev/api/humanizer/version-log` -> last entry is **v49** (2026-12-16).
 
 ### Audit-fix classification (gsd-audit-fix)
 | # | Finding | Severity | Classification | Reason |
@@ -34,7 +37,7 @@
 
 ### Open
 - Live browser QuillBot scan of a fresh rewrite not run: score is proven on the user's two text controls only.
-- Not deployed. Fix committed locally as `fix(humanizer): resolve F-01 — calibrate QuillBot local score on live 0% controls (v49)`.
+- Untracked research files kept in the repo folder (`benchmark/_v49_*.js/txt`, `benchmark/_v39_*`, `engine/_fix_layerA.js`, `engine/_gen_tells.js`, `graphify-out/`).
 
 ## 2026-12-15 — API keys removed from the public git history
 
