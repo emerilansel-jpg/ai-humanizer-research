@@ -571,6 +571,44 @@ function test(name, fn) {
     assert(fs.readFileSync(path.join(root, 'worker.js'), 'utf8').includes('were not rewritten'), 'compiled worker must carry the partial-run warning');
   });
 
+  await test('Test 22: QuillBot local score calibrated on live 0% controls (v49)', () => {
+    // Wikipedia human prose: live QuillBot says 0% AI. It has no contractions,
+    // no short punch sentences, a low length CV, and repeats "In" naturally.
+    const wiki = `Since 2002, bots have been allowed to run on Wikipedia but must be approved and supervised by a human. A bot created in 2002, rambot, transformed census data into short new articles about towns in the United States; the vast majority of town, city, and county articles were started by it. The 2007 ClueBot relied on simple heuristics to identify likely vandalism, while its 2010 successor, ClueBot NG, uses machine learning through an artificial neural network.
+
+In 2022, the public release of ChatGPT inspired more experimentation with AI and writing Wikipedia articles. Another editor who experimented with this early version of ChatGPT said that ChatGPT's overview of "Weaponized incompetence" was decent, but that the citations were fabricated. Miguel García, a former Wikimedia member from Spain, said in 2024 that when ChatGPT was originally launched, the number of AI-generated articles on the site peaked. He added that the rate of AI articles has now stabilized due to the community's efforts to combat it.`;
+    const wikiRisk = scoreQuillbotRisk(wiki);
+    assert(wikiRisk.score < 25, `Wikipedia prose must be clean (got ${wikiRisk.score}: ${wikiRisk.reasons.join(' | ')})`);
+    assert(!wikiRisk.reasons.some(r => /contractions|short punch|sentence variation/i.test(r)), 'absence of chatty markers must not count as risk');
+    assert(wikiRisk.formulaHits === 0 && wikiRisk.phraseWeight === 0, 'Wikipedia prose has no AI phrase evidence');
+    assert(wikiRisk.groundedFacts >= 5, 'Wikipedia prose is grounded in facts, got ' + wikiRisk.groundedFacts);
+
+    // The user's rewritten GEO text: live QuillBot says 0% AI (tool said 52%).
+    const geo = `Generative Engine Optimization, or GEO, means shaping digital content so AI models like ChatGPT, Gemini, Perplexity, and Google AI Overviews pick it, blend it, and cite it in their answers. Traditional SEO chases blue-link rankings with keywords and backlinks, but GEO chases a spot inside the AI reply itself.
+
+People are trading clicks for plain questions, so getting seen now depends on how fast a large language model can pull your facts and trust them. These engines judge writing by clear meaning, recognized entities, and agreement across many sites, not by how often a keyword shows up.`;
+    const geoRisk = scoreQuillbotRisk(geo);
+    assert(geoRisk.score < 25, `GEO passage must be clean (got ${geoRisk.score}: ${geoRisk.reasons.join(' | ')})`);
+
+    // AI slop with formulaic patterns and stock transitions must still flag.
+    const slop = `In today's fast-paced digital landscape, artificial intelligence plays a pivotal role in modern industries. Furthermore, the technology fosters unprecedented innovation across multiple sectors. It is worth noting that this rapid evolution stands as a testament to human ingenuity. Moreover, researchers delve into novel architectures to seamlessly optimize performance. In conclusion, adoption surged by 42% in 2025.`;
+    const slopRisk = scoreQuillbotRisk(slop);
+    assert(slopRisk.score >= 60, `AI slop must score high (got ${slopRisk.score}: ${slopRisk.reasons.join(' | ')})`);
+    assert(slopRisk.formulaHits >= 5, 'AI slop must count formula hits, got ' + slopRisk.formulaHits);
+
+    // Calibration ships in every artifact and VERSION_LOG v49 exists.
+    const root = path.join(__dirname, '..');
+    for (const rel of ['engine/humanizer.js', 'build_worker.js', 'worker.js']) {
+      const src = fs.readFileSync(path.join(root, rel), 'utf8');
+      assert(src.includes('formulaHits'), `${rel} must count AI formula hits in the gauge`);
+      assert(src.includes('groundedFacts'), `${rel} must report grounded facts in the gauge`);
+      assert(src.includes('only present AI evidence counts as risk'), `${rel} must carry the positive-evidence rule`);
+    }
+    assert(/version: 'v49'/.test(fs.readFileSync(path.join(root, 'engine/store.js'), 'utf8')), 'store.js must carry VERSION_LOG v49');
+    assert(/version: 'v49'/.test(fs.readFileSync(path.join(root, 'build_worker.js'), 'utf8')), 'build_worker.js must carry VERSION_LOG v49');
+    assert(/version: 'v49'/.test(fs.readFileSync(path.join(root, 'worker.js'), 'utf8')), 'worker.js must carry VERSION_LOG v49');
+  });
+
   console.log('\nALL DETERMINISTIC UNIT TESTS PASSED.');
 })().catch(err => {
   console.error(err);

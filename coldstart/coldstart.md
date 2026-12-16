@@ -1,5 +1,41 @@
 # Coldstart — AI Humanizer Engine & Research
 
+## 2026-12-16 — v49: QuillBot local score recalibrated on live 0% controls
+
+- **Status:** CODE DONE, gates PASS. Not deployed, not pushed. No live browser scan this session.
+- **User ask:** read coldstart, improve the formula, explain why the Wikipedia text is not AI-detected, and fix the QuillBot score (live QuillBot said 0% AI, the tool badge said 52% AI).
+
+### Audit-fix classification (gsd-audit-fix)
+| # | Finding | Severity | Classification | Reason |
+|---|---|---|---|---|
+| F-01 | Local QuillBot score gives 52% to the user's rewritten GEO text (live QuillBot: 0%) and 56% to human Wikipedia prose | high | auto-fixable — fixed | Wrong signals: it scored the ABSENCE of chatty features as risk |
+| F-02 | `hasEditableRisk` still treats flat cadence as repairable | medium | manual-only — no change | Kept for Test 18; the rhythm gate now needs `score > 25`, so it cannot fire on a clean text |
+| F-03 | VERSION_LOG skipped v47/v48 entries | low | skip | Below severity threshold, outside this task |
+
+### Why the Wikipedia text is not AI-detected (measured on the user's text)
+- **Zero AI formula hits, zero corpus-phrase markers, zero stock transitions.** No "furthermore/moreover/pivotal/testament/worth noting".
+- **Dense concrete grounding:** 18 figures/years (2002, 2007, 2010, 2015, 2022, 2024, 5%, 3,000) and named people/orgs (Halfaker, ClueBot, Richard Knipel, Wiki Education Foundation, Miguel García, Princeton, Ilyas Lebleu, AI Cleanup).
+- **Real attribution, not vague:** named speakers with "said / added / reported / warned", direct quotes in quotation marks.
+- **Mixed sentence shapes, not mixed lengths:** 14-47 words (CV 0.33), long sentences with clauses, semicolons and parentheticals.
+- **No contractions, no questions, no short punch sentences, repeated "In 2024/2022" openers, neutral encyclopedic tone.** QuillBot still scores it 0%, so these are NOT AI tells.
+
+### Root cause of the 52% reading
+`scoreQuillbotRisk` added risk for missing human-chat markers: flat CV (+18/+30), no short sentences (+14), no contractions (+8), one opener reused (+8), back-to-back opener (+8). The Wikipedia control has all of those traits and still scores 0% live, so the local gauge was inverted: it penalised neutral human prose. It did NOT score formulaic AI vocabulary.
+
+### Fix (v49, engine + builder + rebuilt worker)
+- `computeUniformity` now measures **positive AI evidence:** `formulaHits` (AI_FORMULAS matches), `phraseWeight` (weighted STYLOMETRY_PHRASES matches), `stockTransitions` (furthermore/moreover/in conclusion/etc.), and `groundedFacts` (figures, years, quotes; reported, not scored).
+- `scoreQuillbotRisk` now uses per-100-word density of those tells. Rhythm only counts at extreme CV < 0.15; repeated openers only at ratio > 0.15 or one opener > 25% of sentences; no contraction/short-sentence penalties. Parallel bold list labels (+12) and stock colon lead-in (+6) stay (Test 18).
+- **Measured:** Wikipedia text **56 → 0**, GEO text **52 → 0**, AI-cliché sample **80** (was 56 with the old score), labeled list sample keeps both structure reasons.
+- Test 22 added: Wikipedia < 25 and no chatty-absence reasons, GEO < 25, AI slop >= 60, markers in all 3 artifacts, VERSION_LOG v49 in store/builder/worker.
+- VERSION_LOG → v49 in `engine/store.js` + `build_worker.js`.
+
+### Gates
+`node build_worker.js` (209,003 bytes), `node --check worker.js` OK, unit **22/22**, parity ALL OK, restore-headings PASS, `npm run check:worker` PASS.
+
+### Open
+- Live browser QuillBot scan of a fresh rewrite not run: score is proven on the user's two text controls only.
+- Not deployed. Fix committed locally as `fix(humanizer): resolve F-01 — calibrate QuillBot local score on live 0% controls (v49)`.
+
 ## 2026-12-15 — API keys removed from the public git history
 
 - **User ask:** remove the keys from public git history, but do not remove Mimo from the tool.

@@ -438,8 +438,34 @@ function computeUniformity(text) {
   const parallelListLabels = (text.match(/^\s*[-*]\s+\*\*[^*]+\*\*/gm) || []).length;
   const leadInColon = /[^.\n]{15,}:\s*\r?\n\s*[-*]/.test(text) ? 1 : 0;
 
+  // AI-tell density (positive evidence). Human controls that live QuillBot
+  // scores 0% (Wikipedia article prose, a short GEO passage) contain none of
+  // these, even though they also lack contractions, questions, and short
+  // punch sentences. So only present AI evidence counts as risk.
+  let formulaHits = 0;
+  for (const { regex } of AI_FORMULAS) {
+    const flags = regex.flags.includes('g') ? regex.flags : regex.flags + 'g';
+    const hits = text.match(new RegExp(regex.source, flags));
+    if (hits) formulaHits += hits.length;
+  }
+  let phraseWeight = 0;
+  for (const { regex, weight } of STYLOMETRY_PHRASES) {
+    const flags = regex.flags.includes('g') ? regex.flags : regex.flags + 'g';
+    const hits = text.match(new RegExp(regex.source, flags));
+    if (hits) phraseWeight += hits.length * weight;
+  }
+  const stockTransitions = (text.match(/\b(?:Furthermore|Moreover|Additionally|Consequently|Ultimately|Notably|Importantly|In conclusion|In summary|To summarize|It is worth noting|It is important to note)\b/gi) || []).length;
+  // Concrete grounding: figures, years, and direct quotes. Human reference
+  // prose packs these in; AI filler often stays abstract. Reported, not scored.
+  const groundedFacts = (text.match(/\b(?:1[0-9]{3}|20[0-9]{2})\b|\d+(?:\.\d+)?%?|"[^"]{3,}"/g) || []).length;
+
   return {
     sentenceCount: n,
+    wordCount: words.length,
+    formulaHits,
+    phraseWeight: Number(phraseWeight.toFixed(2)),
+    stockTransitions,
+    groundedFacts,
     meanLength: Number(mean.toFixed(1)),
     cv: Number(cv.toFixed(3)),
     shortRatio: Number(shortRatio.toFixed(2)),
@@ -454,24 +480,41 @@ function computeUniformity(text) {
   };
 }
 
-// 0..100 risk estimate built from computeUniformity. Pass mark is 25.
+// 0..100 risk estimate built from positive AI evidence in computeUniformity.
+// Pass mark is 25. Calibrated on live-QuillBot 0% controls: the Wikipedia
+// article prose and the GEO passage both have no contractions, no short
+// punch sentences, and a low length CV, so those absences are NOT risk.
 function scoreQuillbotRisk(text) {
   const u = computeUniformity(text);
   const reasons = [];
   let score = 0;
-  if (u.sentenceCount >= 4) {
-    if (u.cv < 0.3) { score += 30; reasons.push('flat sentence rhythm (CV ' + u.cv + ')'); }
-    else if (u.cv < 0.4) { score += 18; reasons.push('low sentence variation (CV ' + u.cv + ')'); }
-    if (u.shortRatio < 0.1) { score += 14; reasons.push('no short punch sentences'); }
-    if (u.longRatio < 0.04) { score += 8; reasons.push('no long flowing sentence'); }
+  const per100 = (n) => (u.wordCount > 0 ? (n * 100) / u.wordCount : 0);
+  // 1. Formulaic AI sentence patterns, measured per 100 words.
+  const formulaDensity = per100(u.formulaHits);
+  if (formulaDensity >= 8) { score += 35; reasons.push('dense AI phrase patterns (' + u.formulaHits + ' hits)'); }
+  else if (formulaDensity >= 4) { score += 25; reasons.push('AI phrase patterns (' + u.formulaHits + ' hits)'); }
+  else if (formulaDensity >= 1.5) { score += 15; reasons.push('some AI phrase patterns (' + u.formulaHits + ' hits)'); }
+  else if (u.formulaHits > 0) { score += 6; reasons.push('one AI phrase pattern'); }
+  // 2. AI-corpus phrase weight (same weighted list as computeStylometry).
+  const phraseDensity = per100(u.phraseWeight);
+  if (phraseDensity >= 8) { score += 30; reasons.push('dense AI-corpus phrases'); }
+  else if (phraseDensity >= 3) { score += 18; reasons.push('AI-corpus phrases'); }
+  else if (phraseDensity >= 0.8) { score += 10; reasons.push('some AI-corpus phrases'); }
+  else if (u.phraseWeight > 0) { score += 4; reasons.push('one AI-corpus phrase'); }
+  // 3. Stock transitions that human encyclopedic prose rarely uses.
+  const stockDensity = per100(u.stockTransitions);
+  if (stockDensity >= 3) { score += 15; reasons.push('stock transitions (' + u.stockTransitions + ')'); }
+  else if (stockDensity >= 1) { score += 8; reasons.push('stock transitions (' + u.stockTransitions + ')'); }
+  // 4. Rhythm only when it is extreme (CV < 0.15). Normal encyclopedic prose
+  //    sits around CV 0.2-0.35 and still reads human to QuillBot.
+  if (u.sentenceCount >= 4 && u.cv < 0.15) { score += 8; reasons.push('flat sentence rhythm (CV ' + u.cv + ')'); }
+  if (u.openerRepeatRatio > 0.15) { score += 12; reasons.push('repeated sentence openers'); }
+  else if (u.openerRepeatRatio > 0.08) { score += 5; reasons.push('back-to-back same opener'); }
+  if (u.maxOpenerReuse >= 3 && u.sentenceCount >= 6 && u.maxOpenerReuse / u.sentenceCount > 0.25) {
+    score += 8; reasons.push('one opener reused ' + u.maxOpenerReuse + ' times');
   }
-  if (u.openerRepeatRatio > 0.15) { score += 16; reasons.push('repeated sentence openers'); }
-  else if (u.openerRepeatRatio > 0) { score += 8; reasons.push('back-to-back same opener'); }
-  if (u.maxOpenerReuse >= 3 && u.sentenceCount >= 5) { score += 8; reasons.push('one opener reused ' + u.maxOpenerReuse + ' times'); }
-  if (u.repeatTrigramRatio > 0.04) { score += 16; reasons.push('recycled phrases'); }
-  else if (u.repeatTrigramRatio > 0.02) { score += 8; reasons.push('some recycled phrases'); }
-  const wc = (text.match(/\b[\w'-]+\b/g) || []).length;
-  if (wc >= 80 && u.contractions === 0) { score += 8; reasons.push('no contractions'); }
+  if (u.repeatTrigramRatio > 0.06) { score += 14; reasons.push('recycled phrases'); }
+  else if (u.repeatTrigramRatio > 0.03) { score += 6; reasons.push('some recycled phrases'); }
   if (u.parallelListLabels >= 3) { score += 12; reasons.push('parallel list labels (' + u.parallelListLabels + ')'); }
   if (u.leadInColon) { score += 6; reasons.push('stock colon lead-in before list'); }
   score = Math.min(100, Math.max(0, Math.round(score)));
