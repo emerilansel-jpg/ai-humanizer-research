@@ -1,5 +1,36 @@
 # Coldstart — AI Humanizer Engine & Research
 
+## 2026-12-21 — v50: beta access (auth pages, coupons, feedback intake, admin-only model info)
+
+- **Status:** DONE, gates PASS, committed `4c6324e`, pushed, deployed. Local server E2E + live Worker smoke passed.
+- **User ask:** share with friends as beta users — make a register/login page, coupon codes for free credits, bug report/feature request; hide the model/provider used from regular users, admin access only.
+- **Deploy:** `npx wrangler deploy` OK (wrangler 4.176.0, upload 219.25 KiB / gzip 56.82 KiB). Version ID `7a20e411-214f-41bb-8a5c-11731f0d8b94`. Routes: `ai-humanizer.emerilansel.workers.dev`, `jdpwriter.com/humanizer*`, `jdpwriter.com/api/humanizer*`.
+- **Admin secret:** `npx wrangler secret put ADMIN_KEY` (new Worker secret; value shared with the user in chat and NOT stored in the repo). Admin gate also accepts `ADMIN_EMAILS` (comma-separated logged-in emails). If neither is configured, admin endpoints return 503. Rotate with `npx wrangler secret put ADMIN_KEY`. Local server: set `ADMIN_KEY=...` in env before `node engine/server.js`.
+- **Live check:** `/api/health` 200; `/humanizer/login` and `/humanizer/register` 200 with both forms; `/api/humanizer/version-log` latest **v50**, no `mimo|pesat|xiaomi`; admin overview 401 without/wrong key and 200 with key (`provider=Mimo, model=mimo-v2.6-flash`); register 200 with 50 credits; coupon `BETA-FRIENDS` 200 (+100 → 150) then 409 on second try; feature report 200 and visible in admin reports; logout/login 200; guest auto-loop 401.
+
+### What shipped (engine + builder + rebuilt worker)
+- **Dedicated auth pages:** new `engine/auth.html` served at `/login`, `/register`, `/humanizer/login`, `/humanizer/register` by both local server and Worker (embedded as `AUTH_CONTENT` in `worker.js`). Login/register tabs, 50-credit note, safe `next` redirect, links wired from the existing modals.
+- **Coupons:** `AIHUMAN-FREE100` and `BETA-FRIENDS` (100 credits each, once per user, max 100 uses). Admin-created custom coupons stored in KV with credits, label, maxUses (0 = unlimited), expiresAt, active. Redemption tracked by `coupon-used:<code>:<userId>` and `coupon-uses:<code>`; replay returns 409, capped/expired returns 410. UI placeholder no longer reveals a code.
+- **Credit fix:** `ensureCredits` starts at 0 so registration grants exactly `FREE_CREDITS` = 50 (previously 50 + 50 = 100).
+- **Login required + charging:** auto-loop, live-scan, and rehumanize-sentence now return 401 for guests; auto-loop deducts 10 credits, refunds on failure, and the UI opens the login modal on 401 and coupon modal on 402.
+- **Feedback intake:** `POST /api/reports` accepts `type: bug|feature`, stores status `open` + account email fallback; `GET /api/reports` is admin-gated and supports `?type=&limit=`; UI modal has type selector and `/api/admin/reports` data shown in the Admin panel.
+- **Admin access:** hardcoded `'ADMIN'` key removed everywhere. `checkAdmin` reads `ADMIN_KEY` (constant-time compare) or `ADMIN_EMAILS`; new endpoints `/api/admin/overview` (model chain, raw version log, coupons, reports), `/api/admin/coupons` GET/POST; new Admin modal unlocks with key, lists model in use, coupons, reports, and creates coupons. Worker CORS allows `X-Admin-Key`.
+- **Model hiding:** `sanitizeModelInfo` scrubs `mimo*`, `PesatRouter`/`pesat*`, `xiaomimimo`, provider hosts and API-key env names from the public version log (v35/v41/v43 notes), every error response, `loops.chunkErrors`, repair error fields, progress/error payloads, and callLLM error strings were neutralized (`Empty reply from the rewrite engine`, `The rewrite engine took too long/timed out`, `No rewrite service is configured`). Public HTML files contain no model/provider names; raw chain is returned only by admin-authenticated endpoints.
+- **Tests:** Test 23 (model hiding + admin gating + auth/admin UI guards) and Test 24 (coupons/credits/feedback/auth parity) added; Test 20 regex updated for sanitized `job.error`.
+
+### Gates
+- `node --check` on changed JS + `worker.js` OK
+- `node engine/test.unit.js`: **24/24 PASS**
+- `node benchmark/_parity_check.js`: **PARITY ALL OK**
+- `node benchmark/test_restore_headings.js`: **PASS**
+- `npm run check:worker`: **PASS**
+- Local E2E (`node engine/server.js` with `ADMIN_KEY`): health 200, login/register pages 200, version-log no model leak, admin 401/200, register 50, coupon 200→409, admin coupon create/list, feature + bug reports 200, admin report filter, wrong admin key 401, guest auto-loop 401, logout 200.
+
+### Open / notes
+- Live `auto-loop-humanize` with a fresh account was not run (only local guest 401 + live read/write smoke); model call path was not changed except error text/sanitization.
+- Smoke test on prod KV created: one user `beta-smoke-<id>@example.com`, one feature report `r_c3e9630ff19982e2` titled `[smoke test] Feature intake check`, and consumed 1 of 100 `BETA-FRIENDS` uses. Ignore/clean in KV if desired.
+- Untracked research files kept untouched (`benchmark/_v39_*`, `benchmark/_v49_*`, `engine/_fix_layerA.js`, `engine/_gen_tells.js`, `graphify-out/`).
+
 ## 2026-12-16 — v49: QuillBot local score recalibrated on live 0% controls
 
 - **Status:** DONE, gates PASS, committed + pushed + deployed. No live browser scan this session.
