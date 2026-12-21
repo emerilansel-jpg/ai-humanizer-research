@@ -2149,8 +2149,17 @@ async function createCoupon(env, input) {
 // ----- Admin helpers -----
 function adminConfig(env) {
   const e = env || {};
+  const keys = [];
+  const add = v => {
+    const k = String(v == null ? '' : v).trim();
+    if (k && !keys.includes(k)) keys.push(k);
+  };
+  add(e.ADMIN_KEY);
+  String(e.ADMIN_KEYS || '').split(',').forEach(add);
+  add(e.ADMIN_ALT_KEY);
   return {
-    adminKey: String(e.ADMIN_KEY || ''),
+    adminKey: keys[0] || '',
+    adminKeys: keys,
     adminEmails: String(e.ADMIN_EMAILS || '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean)
   };
 }
@@ -2165,11 +2174,11 @@ function safeEqualStr(a, b) {
 // ADMIN_EMAILS. If neither is configured, admin endpoints are disabled.
 async function checkAdmin(env, request) {
   const cfg = adminConfig(env);
-  if (!cfg.adminKey && cfg.adminEmails.length === 0) {
+  if (cfg.adminKeys.length === 0 && cfg.adminEmails.length === 0) {
     return { ok: false, status: 503, error: 'Admin access not configured' };
   }
   const provided = request.headers.get('X-Admin-Key') || '';
-  if (cfg.adminKey && provided && safeEqualStr(provided, cfg.adminKey)) return { ok: true };
+  if (provided && cfg.adminKeys.some(k => safeEqualStr(provided, k))) return { ok: true };
   if (cfg.adminEmails.length) {
     const user = await currentUser(env, request);
     if (user && cfg.adminEmails.includes(String(user.email || '').toLowerCase())) {

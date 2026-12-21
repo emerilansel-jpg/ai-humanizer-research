@@ -707,6 +707,13 @@ People are trading clicks for plain questions, so getting seen now depends on ho
     // Admin config + constant-time compare.
     const cfg = store.adminConfig({ ADMIN_KEY: 's3cret', ADMIN_EMAILS: 'Admin@Example.com, second@example.com' });
     assert(cfg.adminKey === 's3cret' && cfg.adminEmails.length === 2 && cfg.adminEmails[0] === 'admin@example.com', 'adminConfig parses env');
+    const cfgAlt = store.adminConfig({ ADMIN_KEY: 'primary-pass', ADMIN_KEYS: 'alt-one, alt-two', ADMIN_ALT_KEY: 'alt-three' });
+    assert.deepStrictEqual(cfgAlt.adminKeys, ['primary-pass', 'alt-one', 'alt-two', 'alt-three'], 'adminConfig keeps primary + alternative keys');
+    assert(cfgAlt.adminKey === 'primary-pass', 'primary admin key remains first');
+    for (const rel of ['engine/server.js', 'worker.js']) {
+      const src = fs.readFileSync(path.join(root, rel), 'utf8');
+      assert(src.includes('adminKeys.some'), `${rel} must accept the primary and alternative admin keys`);
+    }
     assert(store.safeEqualStr('abc', 'abc') === true && store.safeEqualStr('abc', 'abd') === false && store.safeEqualStr('', '') === false, 'safeEqualStr compares safely');
 
     // Auth page + feedback intake + server parity.

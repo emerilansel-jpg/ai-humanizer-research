@@ -274,8 +274,17 @@ async function createCoupon(store, input) {
 // ----- Admin helpers -----
 function adminConfig(env) {
   const e = env || process.env || {};
+  const keys = [];
+  const add = v => {
+    const k = String(v == null ? '' : v).trim();
+    if (k && !keys.includes(k)) keys.push(k);
+  };
+  add(e.ADMIN_KEY);
+  String(e.ADMIN_KEYS || '').split(',').forEach(add);
+  add(e.ADMIN_ALT_KEY);
   return {
-    adminKey: String(e.ADMIN_KEY || ''),
+    adminKey: keys[0] || '',
+    adminKeys: keys,
     adminEmails: String(e.ADMIN_EMAILS || '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean)
   };
 }

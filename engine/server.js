@@ -43,11 +43,11 @@ const store = createStore(null);
 // ADMIN_EMAILS. If neither is configured, admin endpoints are disabled.
 async function checkAdmin(req) {
   const cfg = adminConfig(process.env);
-  if (!cfg.adminKey && cfg.adminEmails.length === 0) {
+  if (cfg.adminKeys.length === 0 && cfg.adminEmails.length === 0) {
     return { ok: false, status: 503, error: 'Admin access not configured' };
   }
   const provided = req.headers['x-admin-key'] || '';
-  if (cfg.adminKey && provided && safeEqualStr(provided, cfg.adminKey)) return { ok: true };
+  if (provided && cfg.adminKeys.some(k => safeEqualStr(provided, k))) return { ok: true };
   if (cfg.adminEmails.length) {
     const user = await currentUser(store, cookieOf(req), authOf(req));
     if (user && cfg.adminEmails.includes(String(user.email || '').toLowerCase())) {
