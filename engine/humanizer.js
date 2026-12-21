@@ -51,6 +51,21 @@ function sanitizeInputSuperhumanizer(text) {
   return t;
 }
 
+// Keep model/provider names out of every client-visible error or report field.
+function sanitizeModelInfo(value) {
+  return String(value == null ? '' : value)
+    .replace(/mimo-v[0-9a-z._-]*/gi, 'the rewrite engine')
+    .replace(/\bmimo\b/gi, 'the rewrite engine')
+    .replace(/api\.xiaomimimo\.com/gi, 'the upstream provider')
+    .replace(/xiaomimimo/gi, 'the upstream provider')
+    .replace(/(?:api\.)?pesatrouter\.com/gi, 'the fallback provider')
+    .replace(/\bpesatrouter\b/gi, 'the fallback engine')
+    .replace(/\bpesat(?:[-_ ]?(?:pro|flash|lite))?\b/gi, 'the fallback engine')
+    .replace(/MIMO_API_KEY/g, 'API configuration')
+    .replace(/PESATROUTER_API_KEY/g, 'API configuration')
+    .replace(/PESAT_API_KEY/g, 'API configuration');
+}
+
 // Robust sentence replacement handling quotes and spacing differences
 function replaceSentenceFuzzy(fullText, targetSentence, replacement) {
   if (!targetSentence || !replacement) return fullText;
@@ -1074,7 +1089,7 @@ async function callLLM(systemPrompt, userPrompt, temperature = 0.82, freqPenalty
   const providers = (mimoProvider ? [mimoProvider] : [pesatProvider]).filter(Boolean);
 
   if (!providers.length) {
-    throw new Error('No LLM API key configured (MIMO_API_KEY / PESATROUTER_API_KEY).');
+    throw new Error('No rewrite service is configured.');
   }
 
   let lastErr = null;
@@ -1156,7 +1171,7 @@ async function callLLM(systemPrompt, userPrompt, temperature = 0.82, freqPenalty
                     + content.split(/\s+/).filter(Boolean).length + ' words out, '
                     + textTokens(systemPrompt, userPrompt) + ' prompt tokens');
                   if (content) resolve(content);
-                  else reject(new Error('Empty content from ' + model));
+                  else reject(new Error('Empty reply from the rewrite engine'));
                 } catch (e) {
                   reject(e);
                 }
@@ -1165,13 +1180,13 @@ async function callLLM(systemPrompt, userPrompt, temperature = 0.82, freqPenalty
 
             const hard = setTimeout(() => {
               req.destroy();
-              reject(new Error('Deadline on ' + model));
+              reject(new Error('The rewrite engine took too long'));
             }, deadlineMs);
             req.on('error', (e) => { clearTimeout(hard); reject(e); });
             req.on('timeout', () => {
               req.destroy();
               clearTimeout(hard);
-              reject(new Error('Timeout on ' + model));
+              reject(new Error('The rewrite engine timed out'));
             });
             req.write(payload);
             req.end();
@@ -1186,7 +1201,7 @@ async function callLLM(systemPrompt, userPrompt, temperature = 0.82, freqPenalty
     }
   }
 
-  throw lastErr || new Error('Neural engine failed across all models');
+  throw lastErr || new Error('The rewrite engine did not answer');
 }
 
 function getPurposeReadabilityInstruction(purpose = 'general', readability = 'standard') {
@@ -1803,7 +1818,7 @@ async function autoLoopHumanize(rawInput, mode = 'universal', onProgress, option
         // no rewrite to return. Name the reason and let the route refund.
         const e = new Error('The rewrite model did not answer. Your text was not changed.');
         e.code = 'REWRITE_UNAVAILABLE';
-        e.detail = err2.message;
+        e.detail = sanitizeModelInfo(err2.message);
         throw e;
       }
     }
@@ -1861,7 +1876,7 @@ async function autoLoopHumanize(rawInput, mode = 'universal', onProgress, option
             loops.failedChunks++;
             // Keep the reason. A silent fallback looked like a clean run, and the
             // caller had no way to tell a slow call from a broken one.
-            if (loops.chunkErrors.length < 5) loops.chunkErrors.push(err2.message);
+            if (loops.chunkErrors.length < 5) loops.chunkErrors.push(sanitizeModelInfo(err2.message));
             console.warn('[autoLoop] chunk rewrite failed after retry, keeping original: ' + err2.message);
             return chunk;
           }
@@ -1979,7 +1994,7 @@ async function autoLoopHumanize(rawInput, mode = 'universal', onProgress, option
         console.log('[autoLoop] sentence repair rejected: ' + zeroGptRepair.reason);
       }
     } catch (err) {
-      zeroGptRepair.error = err.message;
+      zeroGptRepair.error = sanitizeModelInfo(err.message);
       console.warn('[autoLoop] sentence repair failed: ' + err.message);
     }
   }
@@ -2006,7 +2021,7 @@ async function autoLoopHumanize(rawInput, mode = 'universal', onProgress, option
       console.log('[autoLoop] number repair ' + (repaired.applied ? 'applied' : 'rejected') +
         ' restored=' + numberRepair.restored.join('|') + ' remaining=' + numberRepair.remaining.join('|'));
     } catch (err) {
-      numberRepair.error = err.message;
+      numberRepair.error = sanitizeModelInfo(err.message);
       console.warn('[autoLoop] number repair failed: ' + err.message);
     }
   }
@@ -2039,7 +2054,7 @@ async function autoLoopHumanize(rawInput, mode = 'universal', onProgress, option
           console.log('[autoLoop] rhythm polish rejected: ' + verdict.reason);
         }
       } catch (err) {
-        uniformityRepair.error = err.message;
+        uniformityRepair.error = sanitizeModelInfo(err.message);
         console.warn('[autoLoop] rhythm polish failed: ' + err.message);
       }
     }
@@ -2073,7 +2088,7 @@ async function autoLoopHumanize(rawInput, mode = 'universal', onProgress, option
           console.log('[autoLoop] voice polish rejected: ' + verdict.reason);
         }
       } catch (err) {
-        voiceRepair.error = err.message;
+        voiceRepair.error = sanitizeModelInfo(err.message);
         console.warn('[autoLoop] voice polish failed: ' + err.message);
       }
     }
@@ -2223,5 +2238,6 @@ module.exports = {
   splitBlocksForRewrite,
   detectNonEnglish,
   validateFormat,
+  sanitizeModelInfo,
   autoLoopHumanize
 };

@@ -3,6 +3,7 @@ const path = require('path');
 const tells = require('./engine/tells');
 
 const html = fs.readFileSync(path.join(__dirname, 'engine', 'index.html'), 'utf8');
+const authHtml = fs.readFileSync(path.join(__dirname, 'engine', 'auth.html'), 'utf8');
 
 // Inline the single-source-of-truth tell patterns as JSON so worker.js stays
 // a dependency-free single file while never drifting from engine/tells.js.
@@ -18,6 +19,7 @@ const workerCode = `// AI Humanizer Cloudflare Worker
 // Calibrated for University Student Essays & Turnitin RoBERTa Bypass
 
 const HTML_CONTENT = ${JSON.stringify(html)};
+const AUTH_CONTENT = ${JSON.stringify(authHtml)};
 
 // Layer A invisible / near-invisible Unicode set (watermarks-remover mark-classes):
 // zwj_family, bidi controls, tag_chars, variation_selector, private_use,
@@ -784,7 +786,7 @@ async function callLLM(systemPrompt, userPrompt, temperature = 0.82, freqPenalty
   // back as a "thinking process" preamble and it burned a full deadline on
   // every call, which is what made runs look aborted.
   const providers = (mimoProvider ? [mimoProvider] : [pesatProvider]).filter(Boolean);
-  if (!providers.length) throw new Error('No LLM API key configured (MIMO_API_KEY or PESATROUTER_API_KEY).');
+  if (!providers.length) throw new Error('No rewrite service is configured.');
 
   let lastErr = null;
   for (const provider of providers) {
@@ -863,7 +865,7 @@ async function callLLM(systemPrompt, userPrompt, temperature = 0.82, freqPenalty
     }
   }
 
-  throw lastErr || new Error('All neural models failed');
+  throw lastErr || new Error('The rewrite engine did not answer');
 }
 
 function getPurposeReadabilityInstruction(purpose = 'general', readability = 'standard') {
@@ -1597,7 +1599,7 @@ async function autoLoopHumanize(rawInput, mode = 'universal', env = {}, onProgre
         // no rewrite to return. Name the reason and let the route refund.
         const e = new Error('The rewrite model did not answer. Your text was not changed.');
         e.code = 'REWRITE_UNAVAILABLE';
-        e.detail = err2.message;
+        e.detail = sanitizeModelInfo(err2.message);
         throw e;
       }
     }
@@ -1654,7 +1656,7 @@ async function autoLoopHumanize(rawInput, mode = 'universal', env = {}, onProgre
             loops.failedChunks++;
             // Keep the reason. A silent fallback looked like a clean run, and
             // the caller had no way to tell a slow call from a broken one.
-            if (loops.chunkErrors.length < 5) loops.chunkErrors.push(err2.message);
+            if (loops.chunkErrors.length < 5) loops.chunkErrors.push(sanitizeModelInfo(err2.message));
             console.warn('[autoLoop] chunk rewrite failed after retry, keeping original: ' + err2.message);
             return chunk;
           }
@@ -1770,7 +1772,7 @@ async function autoLoopHumanize(rawInput, mode = 'universal', env = {}, onProgre
         console.log('[autoLoop] sentence repair rejected: ' + zeroGptRepair.reason);
       }
     } catch (err) {
-      zeroGptRepair.error = err.message;
+      zeroGptRepair.error = sanitizeModelInfo(err.message);
       console.warn('[autoLoop] sentence repair failed: ' + err.message);
     }
   }
@@ -1797,7 +1799,7 @@ async function autoLoopHumanize(rawInput, mode = 'universal', env = {}, onProgre
       console.log('[autoLoop] number repair ' + (repaired.applied ? 'applied' : 'rejected') +
         ' restored=' + numberRepair.restored.join('|') + ' remaining=' + numberRepair.remaining.join('|'));
     } catch (err) {
-      numberRepair.error = err.message;
+      numberRepair.error = sanitizeModelInfo(err.message);
       console.warn('[autoLoop] number repair failed: ' + err.message);
     }
   }
@@ -1828,7 +1830,7 @@ async function autoLoopHumanize(rawInput, mode = 'universal', env = {}, onProgre
           uniformityRepair.reason = verdict.reason;
         }
       } catch (err) {
-        uniformityRepair.error = err.message;
+        uniformityRepair.error = sanitizeModelInfo(err.message);
       }
     }
   }
@@ -1861,7 +1863,7 @@ async function autoLoopHumanize(rawInput, mode = 'universal', env = {}, onProgre
           console.log('[autoLoop] voice polish rejected: ' + verdict.reason);
         }
       } catch (err) {
-        voiceRepair.error = err.message;
+        voiceRepair.error = sanitizeModelInfo(err.message);
         console.warn('[autoLoop] voice polish failed: ' + err.message);
       }
     }
@@ -2006,11 +2008,196 @@ const VERSION_LOG = [
   { version: 'v44', date: '2026-12-14', note: 'The ZeroGPT entry is back in the scoreboard, score only: "100% AI", no warning icon and no verdict text. The gauge still uses the local estimator.' },
   { version: 'v43', date: '2026-12-14', note: 'Audit fixes on v42: pass-1 retry on the single-call path (one empty Mimo answer used to fail the whole run), rhythm pass now skips when the only risk comes from source-owned structure (bold list labels, colon lead-in), rhythm guard rejects a candidate that drops bold labels, loop report gains pass1Retries and totalCalls' },
   { version: 'v46', date: '2026-12-14', note: 'Fewer loops: the per-sentence repair (up to 6 calls) and the ZeroGPT flag repair (1 more call) merge into one batched repair call over up to 6 flagged sentences, and the live ZeroGPT score is advisory again (no rescan gate). Two ZeroGPT scans per run, not three. Loop report gains repairCalls, so totalCalls counts real calls.' },
-  { version: 'v49', date: '2026-12-16', note: 'QuillBot local score recalibrated on live 0% controls (Wikipedia human prose, GEO passage): no risk for absent contractions, short punch sentences, length CV, or natural repeated openers; risk now needs positive AI evidence (formula hits, corpus-phrase weight, stock transitions, extreme rhythm, parallel list structure). Wikipedia text 56 -> 0, GEO text 52 -> 0.' }
+  { version: 'v49', date: '2026-12-16', note: 'QuillBot local score recalibrated on live 0% controls (Wikipedia human prose, GEO passage): no risk for absent contractions, short punch sentences, length CV, or natural repeated openers; risk now needs positive AI evidence (formula hits, corpus-phrase weight, stock transitions, extreme rhythm, parallel list structure). Wikipedia text 56 -> 0, GEO text 52 -> 0.' },
+  { version: 'v50', date: '2026-12-21', note: 'Beta access: standalone login and register pages, one-time per-user coupon redemption with admin coupon creation, bug-report and feature-request intake, and admin-only model details (public version log and error messages no longer expose the rewrite model).' }
 ];
-const COUPONS = { 'AIHUMAN-FREE100': { credits: 100, label: 'Free 100 credits' } };
+// Beta coupon codes. Redemption is tracked per user and per code (maxUses).
+const COUPONS = {
+  'AIHUMAN-FREE100': { credits: 100, label: 'Free 100 credits', oncePerUser: true, maxUses: 100 },
+  'BETA-FRIENDS': { credits: 100, label: 'Beta friends - 100 free credits', oncePerUser: true, maxUses: 100 }
+};
 const RUN_COST = 10;
 const FREE_CREDITS = 50;
+
+// Keep model/provider names out of every user-facing surface (errors, public
+// version log). Admin endpoints return the real configuration instead.
+function sanitizeModelInfo(value) {
+  return String(value == null ? '' : value)
+    .replace(/mimo-v[0-9a-z._-]*/gi, 'the rewrite engine')
+    .replace(/\\bmimo\\b/gi, 'the rewrite engine')
+    .replace(/api\\.xiaomimimo\\.com/gi, 'the upstream provider')
+    .replace(/xiaomimimo/gi, 'the upstream provider')
+    .replace(/(?:api\\.)?pesatrouter\\.com/gi, 'the fallback provider')
+    .replace(/\\bpesatrouter\\b/gi, 'the fallback engine')
+    .replace(/\\bpesat(?:[-_ ]?(?:pro|flash|lite))?\\b/gi, 'the fallback engine')
+    .replace(/MIMO_API_KEY/g, 'API configuration')
+    .replace(/PESATROUTER_API_KEY/g, 'API configuration')
+    .replace(/PESAT_API_KEY/g, 'API configuration');
+}
+function publicVersionLog(log) {
+  return (log || VERSION_LOG).map(v => ({
+    version: v.version,
+    date: v.date,
+    note: sanitizeModelInfo(v.note)
+  }));
+}
+
+// ----- Coupons (KV-backed with per-user + total use limits) -----
+function normalizeCouponCode(raw) {
+  return String(raw == null ? '' : raw).trim().toUpperCase();
+}
+function validateCouponCode(code) {
+  return /^[A-Z0-9][A-Z0-9_-]{2,30}$/.test(code);
+}
+async function loadCustomCoupons(env) {
+  const map = env.DATA ? await env.DATA.get('coupons', 'json') : null;
+  return map && typeof map === 'object' && !Array.isArray(map) ? map : {};
+}
+async function findCoupon(env, rawCode) {
+  const code = normalizeCouponCode(rawCode);
+  const custom = await loadCustomCoupons(env);
+  if (Object.prototype.hasOwnProperty.call(custom, code)) {
+    const c = custom[code];
+    return Object.assign({ oncePerUser: true, source: 'custom' }, c, { code });
+  }
+  const base = COUPONS[code];
+  return base ? Object.assign({ oncePerUser: true, source: 'static' }, base, { code }) : null;
+}
+async function redeemCoupon(env, userId, rawCode) {
+  const code = normalizeCouponCode(rawCode);
+  const coupon = await findCoupon(env, code);
+  if (!coupon) return { status: 404, body: { error: 'Invalid coupon code' } };
+  if (coupon.active === false) return { status: 410, body: { error: 'Coupon is no longer active' } };
+  if (coupon.expiresAt) {
+    const t = Date.parse(coupon.expiresAt);
+    if (!isFinite(t) || t < Date.now()) return { status: 410, body: { error: 'Coupon has expired' } };
+  }
+  if (coupon.oncePerUser !== false && await env.DATA.get('coupon-used:' + code + ':' + userId, 'json')) {
+    return { status: 409, body: { error: 'Coupon already redeemed on this account' } };
+  }
+  const maxUses = Number(coupon.maxUses) || 0;
+  const uses = Number(await env.DATA.get('coupon-uses:' + code, 'json')) || 0;
+  if (maxUses > 0 && uses >= maxUses) {
+    return { status: 410, body: { error: 'Coupon has reached its redemption limit' } };
+  }
+  if (maxUses > 0) await env.DATA.put('coupon-uses:' + code, JSON.stringify(uses + 1));
+  if (coupon.oncePerUser !== false) {
+    await env.DATA.put('coupon-used:' + code + ':' + userId, JSON.stringify({ at: new Date().toISOString(), userId }));
+  }
+  const credits = await addCredits(env, userId, Number(coupon.credits) || 0, 'coupon:' + code);
+  return {
+    status: 200,
+    body: { ok: true, added: Number(coupon.credits) || 0, credits: credits.balance, label: coupon.label || 'Coupon', code }
+  };
+}
+async function listCoupons(env) {
+  const custom = await loadCustomCoupons(env);
+  const merged = Object.assign({}, COUPONS, custom);
+  const out = [];
+  for (const code of Object.keys(merged)) {
+    const c = Object.assign({}, merged[code], { code });
+    c.uses = Number(await env.DATA.get('coupon-uses:' + code, 'json')) || 0;
+    c.source = Object.prototype.hasOwnProperty.call(custom, code) ? 'custom' : 'static';
+    out.push(c);
+  }
+  return out;
+}
+async function createCoupon(env, input) {
+  const data = input && typeof input === 'object' ? input : {};
+  const code = normalizeCouponCode(data.code);
+  if (!validateCouponCode(code)) {
+    return { status: 400, body: { error: 'Code must be 3-31 chars: A-Z, 0-9, _ or -' } };
+  }
+  if (COUPONS[code]) return { status: 409, body: { error: 'Coupon code already exists' } };
+  const custom = await loadCustomCoupons(env);
+  if (Object.prototype.hasOwnProperty.call(custom, code)) {
+    return { status: 409, body: { error: 'Coupon code already exists' } };
+  }
+  const credits = Number(data.credits);
+  if (!Number.isInteger(credits) || credits < 1 || credits > 100000) {
+    return { status: 400, body: { error: 'Credits must be an integer between 1 and 100000' } };
+  }
+  let maxUses = 0;
+  if (data.maxUses !== undefined && data.maxUses !== null && data.maxUses !== '') {
+    maxUses = Number(data.maxUses);
+    if (!Number.isInteger(maxUses) || maxUses < 0 || maxUses > 1000000) {
+      return { status: 400, body: { error: 'maxUses must be an integer >= 0 (0 = unlimited)' } };
+    }
+  }
+  let expiresAt = null;
+  if (data.expiresAt) {
+    const t = Date.parse(data.expiresAt);
+    if (!isFinite(t)) return { status: 400, body: { error: 'Invalid expiresAt date' } };
+    expiresAt = new Date(t).toISOString();
+  }
+  const coupon = {
+    code,
+    credits,
+    label: String(data.label || 'Coupon').trim().slice(0, 100) || 'Coupon',
+    maxUses,
+    expiresAt,
+    oncePerUser: data.oncePerUser !== false,
+    active: true,
+    createdAt: new Date().toISOString(),
+    createdBy: 'admin'
+  };
+  custom[code] = coupon;
+  await env.DATA.put('coupons', JSON.stringify(custom));
+  return { status: 200, body: { ok: true, coupon: Object.assign({ uses: 0, source: 'custom' }, coupon) } };
+}
+
+// ----- Admin helpers -----
+function adminConfig(env) {
+  const e = env || {};
+  return {
+    adminKey: String(e.ADMIN_KEY || ''),
+    adminEmails: String(e.ADMIN_EMAILS || '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean)
+  };
+}
+function safeEqualStr(a, b) {
+  const x = String(a || ''), y = String(b || '');
+  if (!x || !y || x.length !== y.length) return false;
+  let diff = 0;
+  for (let i = 0; i < x.length; i++) diff |= x.charCodeAt(i) ^ y.charCodeAt(i);
+  return diff === 0;
+}
+// Admin gate: valid X-Admin-Key, or a logged-in user whose email is listed in
+// ADMIN_EMAILS. If neither is configured, admin endpoints are disabled.
+async function checkAdmin(env, request) {
+  const cfg = adminConfig(env);
+  if (!cfg.adminKey && cfg.adminEmails.length === 0) {
+    return { ok: false, status: 503, error: 'Admin access not configured' };
+  }
+  const provided = request.headers.get('X-Admin-Key') || '';
+  if (cfg.adminKey && provided && safeEqualStr(provided, cfg.adminKey)) return { ok: true };
+  if (cfg.adminEmails.length) {
+    const user = await currentUser(env, request);
+    if (user && cfg.adminEmails.includes(String(user.email || '').toLowerCase())) {
+      return { ok: true, user };
+    }
+  }
+  return { ok: false, status: 401, error: 'Admin access required' };
+}
+
+// Real model/provider chain. Only returned by admin-authenticated endpoints.
+function getModelInfo(env) {
+  const e = env || {};
+  const mimoConfigured = Boolean(e.MIMO_API_KEY);
+  const pesatConfigured = Boolean(e.PESATROUTER_API_KEY || e.PESAT_API_KEY);
+  const primaryModel = e.MIMO_MODEL || 'mimo-v2.6-flash';
+  const primaryEndpoint = e.MIMO_URL || 'https://api.xiaomimimo.com/v1';
+  const pesatEndpoint = e.PESATROUTER_URL || 'https://api.pesatrouter.com/v1/chat/completions';
+  const pesatModels = ['pesat-pro', 'pesat-flash'];
+  const activeChain = mimoConfigured
+    ? [{ provider: 'Mimo', models: [primaryModel], endpoint: primaryEndpoint }]
+    : (pesatConfigured ? [{ provider: 'PesatRouter', models: pesatModels, endpoint: pesatEndpoint }] : []);
+  return {
+    activeChain,
+    configured: { mimo: mimoConfigured, pesatrouter: pesatConfigured },
+    primaryDefault: { provider: 'Mimo', model: primaryModel, endpoint: primaryEndpoint },
+    fallbackWhenNoPrimary: { provider: 'PesatRouter', models: pesatModels, endpoint: pesatEndpoint }
+  };
+}
 
 function hex(buf) {
   return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
@@ -2042,7 +2229,8 @@ async function currentUser(env, request) {
 async function ensureCredits(env, userId) {
   const c = await env.DATA.get('credit:' + userId, 'json');
   if (c && typeof c.balance === 'number') return c;
-  const fresh = { balance: FREE_CREDITS, history: [] };
+  // Start at zero so registration grants exactly FREE_CREDITS (not double).
+  const fresh = { balance: 0, history: [] };
   await env.DATA.put('credit:' + userId, JSON.stringify(fresh));
   return fresh;
 }
@@ -2100,6 +2288,23 @@ export default {
       });
     }
 
+    // Dedicated login / register pages for beta users.
+    if ((request.method === 'GET' || request.method === 'HEAD') &&
+        (pathname === '/login' || pathname === '/register' ||
+         pathname === '/humanizer/login' || pathname === '/humanizer/register' ||
+         pathname === '/humanizer/login/' || pathname === '/humanizer/register/')) {
+      if (request.method === 'HEAD') {
+        return new Response(null, { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8', ...corsHeaders } });
+      }
+      return new Response(AUTH_CONTENT, {
+        headers: {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-cache',
+          ...corsHeaders
+        }
+      });
+    }
+
     // ---- Auth: register / login / logout / me ----
     if (request.method === 'POST' && (pathname === '/api/register' || pathname === '/api/humanizer/register')) {
       try {
@@ -2119,9 +2324,9 @@ export default {
         await addCredits(env, id, FREE_CREDITS, 'register');
         const token = randomToken(32);
         await env.DATA.put('sess:' + token, JSON.stringify({ user: id, createdAt: new Date().toISOString() }));
-        return jsonRes({ user: publicUser(user), token }, 200, { ...corsHeaders, 'Set-Cookie': 'humanizer_token=' + token + '; Path=/; HttpOnly; Max-Age=2592000' });
+        return jsonRes({ user: publicUser(user), token, credits: FREE_CREDITS }, 200, { ...corsHeaders, 'Set-Cookie': 'humanizer_token=' + token + '; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000' });
       } catch (err) {
-        return jsonRes({ error: err.message }, 500, corsHeaders);
+        return jsonRes({ error: sanitizeModelInfo(err.message) }, 500, corsHeaders);
       }
     }
 
@@ -2137,16 +2342,16 @@ export default {
         }
         const token = randomToken(32);
         await env.DATA.put('sess:' + token, JSON.stringify({ user: user.id, createdAt: new Date().toISOString() }));
-        return jsonRes({ user: publicUser(user), token }, 200, { ...corsHeaders, 'Set-Cookie': 'humanizer_token=' + token + '; Path=/; HttpOnly; Max-Age=2592000' });
+        return jsonRes({ user: publicUser(user), token }, 200, { ...corsHeaders, 'Set-Cookie': 'humanizer_token=' + token + '; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000' });
       } catch (err) {
-        return jsonRes({ error: err.message }, 500, corsHeaders);
+        return jsonRes({ error: sanitizeModelInfo(err.message) }, 500, corsHeaders);
       }
     }
 
     if (request.method === 'POST' && (pathname === '/api/logout' || pathname === '/api/humanizer/logout')) {
       const token = tokenFromRequest(request);
       if (token && env.DATA) await env.DATA.delete('sess:' + token);
-      return jsonRes({ ok: true }, 200, { ...corsHeaders, 'Set-Cookie': 'humanizer_token=; Path=/; HttpOnly; Max-Age=0' });
+      return jsonRes({ ok: true }, 200, { ...corsHeaders, 'Set-Cookie': 'humanizer_token=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0' });
     }
 
     if (request.method === 'GET' && (pathname === '/api/me' || pathname === '/api/humanizer/me')) {
@@ -2164,24 +2369,59 @@ export default {
       return jsonRes({ credits: credits.balance, history: credits.history }, 200, corsHeaders);
     }
 
-    // ---- Coupon redemption ----
+    // ---- Coupon redemption (per-user once, maxUses enforced) ----
     if (request.method === 'POST' && (pathname === '/api/apply-coupon' || pathname === '/api/humanizer/apply-coupon')) {
       try {
         const user = await currentUser(env, request);
         if (!user) return jsonRes({ error: 'Not logged in' }, 401, corsHeaders);
         const { code } = await request.json();
-        const coupon = COUPONS[String(code || '').trim().toUpperCase()];
-        if (!coupon) return jsonRes({ error: 'Invalid coupon code' }, 404, corsHeaders);
-        const credits = await addCredits(env, user.id, coupon.credits, 'coupon:' + code);
-        return jsonRes({ ok: true, added: coupon.credits, credits: credits.balance, label: coupon.label }, 200, corsHeaders);
+        const out = await redeemCoupon(env, user.id, code);
+        return jsonRes(out.body, out.status, corsHeaders);
       } catch (err) {
-        return jsonRes({ error: err.message }, 500, corsHeaders);
+        return jsonRes({ error: sanitizeModelInfo(err.message) }, 500, corsHeaders);
       }
     }
 
-    // ---- Version log (public) ----
+    // ---- Version log (public, model names scrubbed) ----
     if (request.method === 'GET' && (pathname === '/api/version-log' || pathname === '/api/humanizer/version-log')) {
-      return jsonRes({ versions: VERSION_LOG }, 200, corsHeaders);
+      return jsonRes({ versions: publicVersionLog(VERSION_LOG) }, 200, corsHeaders);
+    }
+
+    // ---- Admin: model details, coupons, reports/feature requests ----
+    if (request.method === 'GET' && (pathname === '/api/admin/overview' || pathname === '/api/humanizer/admin/overview')) {
+      const gate = await checkAdmin(env, request);
+      if (!gate.ok) return jsonRes({ error: gate.error }, gate.status, corsHeaders);
+      const idx = (await env.DATA.get('report-idx', 'json')) || [];
+      const reports = [];
+      for (const id of idx.slice(-100).reverse()) {
+        const r = await env.DATA.get('report:' + id, 'json');
+        if (r) reports.push(r);
+      }
+      return jsonRes({
+        model: getModelInfo(env),
+        versionLog: VERSION_LOG,
+        coupons: await listCoupons(env),
+        reports,
+        totalReports: idx.length
+      }, 200, corsHeaders);
+    }
+
+    if (request.method === 'GET' && (pathname === '/api/admin/coupons' || pathname === '/api/humanizer/admin/coupons')) {
+      const gate = await checkAdmin(env, request);
+      if (!gate.ok) return jsonRes({ error: gate.error }, gate.status, corsHeaders);
+      return jsonRes({ coupons: await listCoupons(env) }, 200, corsHeaders);
+    }
+
+    if (request.method === 'POST' && (pathname === '/api/admin/coupons' || pathname === '/api/humanizer/admin/coupons')) {
+      const gate = await checkAdmin(env, request);
+      if (!gate.ok) return jsonRes({ error: gate.error }, gate.status, corsHeaders);
+      try {
+        const input = await request.json();
+        const out = await createCoupon(env, input);
+        return jsonRes(out.body, out.status, corsHeaders);
+      } catch (err) {
+        return jsonRes({ error: sanitizeModelInfo(err.message) }, 500, corsHeaders);
+      }
     }
 
     // ---- Email capture (stored to KV; no SMTP yet) ----
@@ -2197,23 +2437,25 @@ export default {
         }
         return jsonRes({ ok: true }, 200, corsHeaders);
       } catch (err) {
-        return jsonRes({ error: err.message }, 500, corsHeaders);
+        return jsonRes({ error: sanitizeModelInfo(err.message) }, 500, corsHeaders);
       }
     }
 
-    // ---- Bug reports ----
+    // ---- Bug reports / feature requests ----
     if (request.method === 'POST' && (pathname === '/api/reports' || pathname === '/api/humanizer/reports')) {
       try {
-        const { title, description, email } = await request.json();
+        const { type, title, description, email } = await request.json();
         const t = String(title || '').trim();
         const d = String(description || '').trim();
+        const kind = String(type || 'bug').trim().toLowerCase() === 'feature' ? 'feature' : 'bug';
         if (t.length < 3 || d.length < 10) return jsonRes({ error: 'Title (min 3) and description (min 10) required' }, 400, corsHeaders);
         const id = 'r_' + randomToken(8);
         const user = await currentUser(env, request);
         const report = {
-          id, title: t.slice(0, 200), description: d.slice(0, 4000),
-          email: String(email || '').trim().toLowerCase().slice(0, 200) || null,
+          id, type: kind, title: t.slice(0, 200), description: d.slice(0, 4000),
+          email: String(email || (user && user.email) || '').trim().toLowerCase().slice(0, 200) || null,
           userId: user ? user.id : null,
+          status: 'open',
           createdAt: new Date().toISOString()
         };
         await env.DATA.put('report:' + id, JSON.stringify(report));
@@ -2221,21 +2463,25 @@ export default {
         idx.push(id);
         if (idx.length > 500) idx.splice(0, idx.length - 500);
         await env.DATA.put('report-idx', JSON.stringify(idx));
-        return jsonRes({ ok: true, id }, 200, corsHeaders);
+        return jsonRes({ ok: true, id, type: kind }, 200, corsHeaders);
       } catch (err) {
-        return jsonRes({ error: err.message }, 500, corsHeaders);
+        return jsonRes({ error: sanitizeModelInfo(err.message) }, 500, corsHeaders);
       }
     }
 
     if (request.method === 'GET' && (pathname === '/api/reports' || pathname === '/api/humanizer/reports')) {
-      if ((request.headers.get('X-Admin-Key') || '') !== 'ADMIN') return jsonRes({ error: 'Admin key required' }, 401, corsHeaders);
+      const gate = await checkAdmin(env, request);
+      if (!gate.ok) return jsonRes({ error: gate.error }, gate.status, corsHeaders);
       const limit = Math.min(parseInt(url.searchParams.get('limit') || '100', 10) || 100, 100);
+      const typeFilter = (url.searchParams.get('type') || '').toLowerCase();
       const idx = (await env.DATA.get('report-idx', 'json')) || [];
       const ids = idx.slice(-limit).reverse();
       const reports = [];
       for (const id of ids) {
         const r = await env.DATA.get('report:' + id, 'json');
-        if (r) reports.push(r);
+        if (!r) continue;
+        if (typeFilter && r.type !== typeFilter) continue;
+        reports.push(r);
       }
       return jsonRes({ reports, total: idx.length }, 200, corsHeaders);
     }
@@ -2249,7 +2495,7 @@ export default {
           headers: { 'Content-Type': 'application/json', ...corsHeaders }
         });
       } catch (err) {
-        return new Response(JSON.stringify({ error: err.message }), {
+        return new Response(JSON.stringify({ error: sanitizeModelInfo(err.message) }), {
           status: 500,
           headers: { 'Content-Type': 'application/json', ...corsHeaders }
         });
@@ -2260,6 +2506,7 @@ export default {
     if (request.method === 'POST' && (pathname === '/api/auto-loop-humanize' || pathname === '/api/humanizer/auto-loop-humanize')) {
       let job = null;
       let user = null;
+      let charged = false;
       try {
         const body = await request.json();
         const text = body.text;
@@ -2273,37 +2520,38 @@ export default {
           const oldest = progressJobs.keys().next().value;
           if (oldest !== jobId) progressJobs.delete(oldest);
         }
-        // Charge logged-in users before the run; refuse when out of credits.
+        // Beta access: auto-loop requires a logged-in account and charges credits.
         user = await currentUser(env, request);
-        if (user) {
-          const credits = await ensureCredits(env, user.id);
-          if (credits.balance < RUN_COST) return jsonRes({ error: 'Insufficient credits' }, 402, corsHeaders);
-          credits.balance -= RUN_COST;
-          credits.history.push({ at: new Date().toISOString(), delta: -RUN_COST, reason: 'auto-loop' });
-          await env.DATA.put('credit:' + user.id, JSON.stringify(credits));
-        }
+        if (!user) return jsonRes({ error: 'Please log in or create an account to use Auto-Loop.' }, 401, corsHeaders);
+        const credits = await ensureCredits(env, user.id);
+        if (credits.balance < RUN_COST) return jsonRes({ error: 'Insufficient credits. Redeem a coupon to add more.' }, 402, corsHeaders);
+        credits.balance -= RUN_COST;
+        credits.history.push({ at: new Date().toISOString(), delta: -RUN_COST, reason: 'auto-loop' });
+        await env.DATA.put('credit:' + user.id, JSON.stringify(credits));
+        charged = true;
         const result = await autoLoopHumanize(text || '', mode || 'academic_turnitin', env, (p) => {
           job.phase = p.phase;
           job.done = p.done;
           job.total = p.total;
         }, { purpose, readability, timeBudgetMs: 240000 });
         job.doneFlag = true;
-        const creditsAfter = user ? await ensureCredits(env, user.id) : null;
-        return new Response(JSON.stringify(Object.assign({}, result, creditsAfter ? { credits: creditsAfter.balance } : {})), {
+        const creditsAfter = await ensureCredits(env, user.id);
+        return new Response(JSON.stringify(Object.assign({}, result, { credits: creditsAfter.balance })), {
           headers: { 'Content-Type': 'application/json', ...corsHeaders }
         });
       } catch (err) {
-        if (job) { job.error = err.message; job.doneFlag = true; }
+        const safeMessage = sanitizeModelInfo(err.message);
+        if (job) { job.error = safeMessage; job.doneFlag = true; }
         // A failed run must not keep the charge.
         try {
-          if (user) {
+          if (charged && user) {
             const c = await ensureCredits(env, user.id);
             c.balance += RUN_COST;
             c.history.push({ at: new Date().toISOString(), delta: RUN_COST, reason: 'auto-loop refund (failed run)' });
             await env.DATA.put('credit:' + user.id, JSON.stringify(c));
           }
         } catch (e) {}
-        return new Response(JSON.stringify({ error: err.message, code: err.code || null, detail: err.detail || null }), {
+        return new Response(JSON.stringify({ error: safeMessage, code: err.code || null, detail: err.detail ? sanitizeModelInfo(err.detail) : null }), {
           status: 500,
           headers: { 'Content-Type': 'application/json', ...corsHeaders }
         });
@@ -2334,13 +2582,15 @@ export default {
     // API: Live Scan Turnitin
     if (request.method === 'POST' && (pathname === '/api/live-scan-turnitin' || pathname === '/api/humanizer/live-scan-turnitin')) {
       try {
+        const user = await currentUser(env, request);
+        if (!user) return jsonRes({ error: 'Please log in to use live scans.' }, 401, corsHeaders);
         const { text } = await request.json();
         const liveData = await scanTurnitinLive(text || '');
         return new Response(JSON.stringify({ liveData }), {
           headers: { 'Content-Type': 'application/json', ...corsHeaders }
         });
       } catch (err) {
-        return new Response(JSON.stringify({ error: err.message }), {
+        return new Response(JSON.stringify({ error: sanitizeModelInfo(err.message) }), {
           status: 500,
           headers: { 'Content-Type': 'application/json', ...corsHeaders }
         });
@@ -2350,13 +2600,15 @@ export default {
     // API: Rehumanize Sentence
     if (request.method === 'POST' && (pathname === '/api/rehumanize-sentence' || pathname === '/api/humanizer/rehumanize-sentence')) {
       try {
+        const user = await currentUser(env, request);
+        if (!user) return jsonRes({ error: 'Please log in to rewrite sentences.' }, 401, corsHeaders);
         const { sentence, contextBefore, contextAfter, mode } = await request.json();
         const rewritten = await rehumanizeSentence(sentence, contextBefore, contextAfter, mode || 'academic_turnitin', env);
         return new Response(JSON.stringify({ rewritten }), {
           headers: { 'Content-Type': 'application/json', ...corsHeaders }
         });
       } catch (err) {
-        return new Response(JSON.stringify({ error: err.message }), {
+        return new Response(JSON.stringify({ error: sanitizeModelInfo(err.message) }), {
           status: 500,
           headers: { 'Content-Type': 'application/json', ...corsHeaders }
         });

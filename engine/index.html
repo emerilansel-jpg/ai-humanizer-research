@@ -116,6 +116,18 @@
     #versionList .vver { font-weight: 700; color: var(--accent); margin-right: 8px; }
     #versionList .vdate { color: var(--muted); font-size: 0.75rem; }
     #versionList .vnote { color: var(--text); font-size: 0.82rem; margin-top: 3px; }
+    .modal-card.wide { max-width: 760px; max-height: 88vh; overflow: auto; }
+    .admin-section { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); }
+    .admin-section h4 { font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); margin-bottom: 8px; }
+    .admin-row { background: #030712; border: 1px solid var(--border); border-radius: 8px; padding: 9px 10px; margin-bottom: 8px; font-size: 0.8rem; }
+    .admin-row .meta { color: var(--muted); font-size: 0.72rem; margin-top: 3px; }
+    .tag { display: inline-block; font-size: 0.68rem; font-weight: 700; padding: 1px 6px; border-radius: 999px; margin-right: 6px; }
+    .tag-bug { background: rgba(239, 68, 68, 0.18); color: #fca5a5; }
+    .tag-feature { background: rgba(56, 189, 248, 0.18); color: #7dd3fc; }
+    .tag-coupon { background: rgba(34, 197, 94, 0.18); color: #86efac; }
+    .admin-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    @media(max-width: 600px) { .admin-grid { grid-template-columns: 1fr; } }
+    .admin-input { width: 100%; margin-bottom: 0; padding: 8px; background: var(--bg2); border: 1px solid var(--border); border-radius: 8px; color: var(--text); }
   </style>
 </head>
 <body>
@@ -130,20 +142,25 @@
         <button class="btn-clean btn-sm" id="btnAccount" style="display:none;" onclick="logoutUser()">Log out</button>
         <button class="btn-clean btn-sm" id="btnLogin" onclick="openModal('loginModal')">Log in</button>
         <button class="btn-clean btn-sm" id="btnRegister" onclick="openModal('registerModal')">Register</button>
-        <button class="btn-clean btn-sm" onclick="openModal('bugModal')">🐞 Report</button>
+        <button class="btn-clean btn-sm" onclick="openModal('bugModal')">💬 Feedback</button>
         <button class="btn-clean btn-sm" onclick="openModal('versionModal')">📜 Versions</button>
+        <button class="btn-clean btn-sm" onclick="openModal('adminModal')">⚙️ Admin</button>
       </div>
     </div>
   </header>
 
-  <!-- Bug report modal -->
+  <!-- Bug report / feature request modal -->
   <div class="modal-overlay" id="bugModal" style="display:none;">
     <div class="modal-card">
-      <div class="panel-top"><span class="panel-title">🐞 Report a Bug</span><button class="btn-clean btn-sm" onclick="closeModal('bugModal')">&times;</button></div>
+      <div class="panel-top"><span class="panel-title">💬 Bug Report / Feature Request</span><button class="btn-clean btn-sm" onclick="closeModal('bugModal')">&times;</button></div>
+      <select id="bugType" style="width:100%; margin-bottom:8px; padding:8px; background:var(--bg2); border:1px solid var(--border); border-radius:8px; color:var(--text);">
+        <option value="bug">🐞 Bug report - something broke</option>
+        <option value="feature">✨ Feature request - an idea to add</option>
+      </select>
       <input id="bugTitle" placeholder="Short title" style="width:100%; margin-bottom:8px; padding:8px; background:var(--bg2); border:1px solid var(--border); border-radius:8px; color:var(--text);">
-      <textarea id="bugDesc" placeholder="What happened? Steps to reproduce..." style="width:100%; min-height:110px; margin-bottom:8px; padding:8px; background:var(--bg2); border:1px solid var(--border); border-radius:8px; color:var(--text);"></textarea>
+      <textarea id="bugDesc" placeholder="What happened? Steps to reproduce... or describe the feature you want." style="width:100%; min-height:110px; margin-bottom:8px; padding:8px; background:var(--bg2); border:1px solid var(--border); border-radius:8px; color:var(--text);"></textarea>
       <input id="bugEmail" placeholder="Email (optional, for follow-up)" style="width:100%; margin-bottom:10px; padding:8px; background:var(--bg2); border:1px solid var(--border); border-radius:8px; color:var(--text);">
-      <button class="btn-loop" style="width:100%;" onclick="submitBug()">Submit Report</button>
+      <button class="btn-loop" style="width:100%;" onclick="submitBug()">Submit Feedback</button>
       <div id="bugStatus" style="font-size:0.8rem; margin-top:8px; color:var(--muted);"></div>
     </div>
   </div>
@@ -164,7 +181,7 @@
       <input id="loginPassword" type="password" placeholder="Password" style="width:100%; margin-bottom:10px; padding:8px; background:var(--bg2); border:1px solid var(--border); border-radius:8px; color:var(--text);">
       <button class="btn-loop" style="width:100%;" onclick="doLogin()">Log in</button>
       <div id="loginStatus" style="font-size:0.8rem; margin-top:8px; color:var(--muted);"></div>
-      <div style="font-size:0.78rem; margin-top:8px; color:var(--muted);">No account? <a href="#" onclick="openModal('registerModal');return false;" style="color:var(--accent);">Register</a></div>
+      <div style="font-size:0.78rem; margin-top:8px; color:var(--muted);">No account? <a href="#" onclick="openModal('registerModal');return false;" style="color:var(--accent);">Register</a> · <a id="loginPageLink" href="/login" style="color:var(--accent);">Open full page</a></div>
     </div>
   </div>
 
@@ -176,7 +193,7 @@
       <input id="regPassword" type="password" placeholder="Password (min 8 chars)" style="width:100%; margin-bottom:10px; padding:8px; background:var(--bg2); border:1px solid var(--border); border-radius:8px; color:var(--text);">
       <button class="btn-loop" style="width:100%;" onclick="doRegister()">Create Account</button>
       <div id="regStatus" style="font-size:0.8rem; margin-top:8px; color:var(--muted);"></div>
-      <div style="font-size:0.78rem; margin-top:8px; color:var(--muted);">Have an account? <a href="#" onclick="openModal('loginModal');return false;" style="color:var(--accent);">Log in</a></div>
+      <div style="font-size:0.78rem; margin-top:8px; color:var(--muted);">Have an account? <a href="#" onclick="openModal('loginModal');return false;" style="color:var(--accent);">Log in</a> · <a id="registerPageLink" href="/register" style="color:var(--accent);">Open full page</a></div>
     </div>
   </div>
 
@@ -185,9 +202,45 @@
     <div class="modal-card">
       <div class="panel-top"><span class="panel-title">🎟️ Credits & Coupon</span><button class="btn-clean btn-sm" onclick="closeModal('couponModal')">&times;</button></div>
       <div id="creditInfo" style="font-size:0.9rem; margin-bottom:10px; color:var(--muted);">Loading...</div>
-      <input id="couponCode" placeholder="Coupon code (e.g. AIHUMAN-FREE100)" style="width:100%; margin-bottom:10px; padding:8px; background:var(--bg2); border:1px solid var(--border); border-radius:8px; color:var(--text); text-transform:uppercase;">
+      <input id="couponCode" placeholder="Enter coupon code" style="width:100%; margin-bottom:10px; padding:8px; background:var(--bg2); border:1px solid var(--border); border-radius:8px; color:var(--text); text-transform:uppercase;">
       <button class="btn-loop" style="width:100%;" onclick="applyCoupon()">Redeem Coupon</button>
       <div id="couponStatus" style="font-size:0.8rem; margin-top:8px; color:var(--muted);"></div>
+      <div style="font-size:0.75rem; margin-top:10px; color:var(--muted);">Beta testers: ask for a coupon code to add free credits. Each code can be used once per account.</div>
+    </div>
+  </div>
+
+  <!-- Admin modal (admin access only: model details, coupons, feedback) -->
+  <div class="modal-overlay" id="adminModal" style="display:none;">
+    <div class="modal-card wide">
+      <div class="panel-top"><span class="panel-title">⚙️ Admin</span><button class="btn-clean btn-sm" onclick="closeModal('adminModal')">&times;</button></div>
+      <div id="adminLock">
+        <div style="font-size:0.82rem; color:var(--muted); margin-bottom:8px;">Enter the admin key to view the model in use, coupons, and user feedback.</div>
+        <input id="adminKeyInput" type="password" class="admin-input" placeholder="Admin key" style="margin-bottom:8px;">
+        <button class="btn-loop" style="width:100%;" onclick="unlockAdmin()">Unlock Admin</button>
+        <div id="adminStatus" style="font-size:0.8rem; margin-top:8px; color:var(--muted);"></div>
+      </div>
+      <div id="adminPanel" style="display:none;">
+        <div class="admin-section" style="margin-top:0;">
+          <h4>Model in use (admin only)</h4>
+          <div id="adminModel"></div>
+        </div>
+        <div class="admin-section">
+          <h4>Coupons</h4>
+          <div id="adminCoupons"></div>
+          <div class="admin-grid">
+            <input id="newCouponCode" class="admin-input" placeholder="CODE (e.g. BETA-WAVE2)">
+            <input id="newCouponCredits" class="admin-input" type="number" min="1" value="100" placeholder="Credits">
+            <input id="newCouponLabel" class="admin-input" placeholder="Label">
+            <input id="newCouponMaxUses" class="admin-input" type="number" min="0" placeholder="Max uses (0 = unlimited)">
+          </div>
+          <button class="btn-loop" style="width:100%; margin-top:8px;" onclick="createAdminCoupon()">Create Coupon</button>
+          <div id="couponAdminStatus" style="font-size:0.8rem; margin-top:8px; color:var(--muted);"></div>
+        </div>
+        <div class="admin-section">
+          <h4>Bug Reports & Feature Requests</h4>
+          <div id="adminReports"></div>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -304,6 +357,7 @@
 
   <script>
     var API_PREFIX = (window.location.pathname.indexOf('/humanizer') !== -1) ? '/api/humanizer' : '/api';
+    var APP_BASE = (API_PREFIX === '/api/humanizer') ? '/humanizer' : '';
     var currentEvaluation = null;
     var selectedSentence = null;
     var activeTab = 'clean';
@@ -514,6 +568,8 @@
         });
         var data = await res.json().catch(function () { return {}; });
         if (!res.ok || data.error) {
+          if (res.status === 401) openModal('loginModal');
+          if (res.status === 402) { openModal('couponModal'); refreshCredits(); }
           throw new Error(data.error || ('Request failed (' + res.status + ')'));
         }
         if (!data.evaluation) {
@@ -778,9 +834,10 @@
       st.textContent = 'Creating...';
       var r = await api('/register', { method: 'POST', body: JSON.stringify({ email: em, password: pw }) });
       if (r.ok) {
-        st.textContent = 'Done! 50 credits granted.';
+        var granted = (r.data && typeof r.data.credits === 'number') ? r.data.credits : 50;
+        st.textContent = 'Done! ' + granted + ' credits granted.';
         localStorage.setItem('humanizer_token', r.data.token);
-        setLoggedIn(r.data.user, 50);
+        setLoggedIn(r.data.user, granted);
         setTimeout(function() { closeModal('registerModal'); }, 600);
       } else {
         st.textContent = (r.data && r.data.error) || 'Failed';
@@ -824,17 +881,22 @@
     }
 
     async function submitBug() {
+      var kind = document.getElementById('bugType').value;
       var t = document.getElementById('bugTitle').value.trim();
       var d = document.getElementById('bugDesc').value.trim();
       var e = document.getElementById('bugEmail').value.trim();
       var st = document.getElementById('bugStatus');
+      if (t.length < 3 || d.length < 10) {
+        st.textContent = 'Please add a short title and a description (min 10 characters).';
+        return;
+      }
       st.textContent = 'Sending...';
-      var r = await api('/reports', { method: 'POST', body: JSON.stringify({ title: t, description: d, email: e }) });
+      var r = await api('/reports', { method: 'POST', body: JSON.stringify({ type: kind, title: t, description: d, email: e }) });
       if (r.ok) {
-        st.textContent = '✓ Report submitted. Thank you!';
+        st.textContent = kind === 'feature' ? '✓ Feature request submitted. Thanks!' : '✓ Bug report submitted. Thank you!';
         document.getElementById('bugTitle').value = '';
         document.getElementById('bugDesc').value = '';
-        setTimeout(function() { closeModal('bugModal'); st.textContent = ''; }, 800);
+        setTimeout(function() { closeModal('bugModal'); st.textContent = ''; }, 900);
       } else {
         st.textContent = (r.data && r.data.error) || 'Failed';
       }
@@ -845,17 +907,113 @@
       var el = document.getElementById('versionList');
       if (!r.ok || !r.data.versions) { el.textContent = 'Unavailable'; return; }
       el.innerHTML = r.data.versions.slice().reverse().map(function(v) {
-        return '<div class="vrow"><span class="vver">' + v.version + '</span><span class="vdate">' + v.date + '</span><div class="vnote">' + v.note + '</div></div>';
+        return '<div class="vrow"><span class="vver">' + escHtml(v.version) + '</span><span class="vdate">' + escHtml(v.date) + '</span><div class="vnote">' + escHtml(v.note) + '</div></div>';
       }).join('');
     }
 
-    // Wire version modal to load on open
+    // ---- Admin panel (admin key required; model details only shown here) ----
+    function escHtml(s) {
+      return String(s == null ? '' : s).replace(/[&<>"']/g, function(c) {
+        return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c];
+      });
+    }
+    function getAdminKey() {
+      try { return sessionStorage.getItem('humanizer_admin_key') || ''; } catch (e) { return ''; }
+    }
+    async function adminApi(path, opts) {
+      var o = Object.assign({ headers: {} }, opts || {});
+      o.headers = Object.assign({ 'Content-Type': 'application/json' }, o.headers || {}, { 'X-Admin-Key': getAdminKey() });
+      var res = await fetch(API_PREFIX + path, o);
+      var data = null;
+      try { data = await res.json(); } catch (e) {}
+      return { ok: res.ok, status: res.status, data: data || {} };
+    }
+    function renderAdmin(data) {
+      var model = data.model || {};
+      var chain = (model.activeChain || []).map(function(p) {
+        return '<div class="admin-row"><b>' + escHtml(p.provider) + '</b> — ' + escHtml((p.models || []).join(', ')) +
+          '<div class="meta">' + escHtml(p.endpoint) + '</div></div>';
+      }).join('');
+      if (!chain) chain = '<div class="admin-row">No provider keys configured. Default: ' + escHtml(JSON.stringify(model.primaryDefault || {})) + '</div>';
+      document.getElementById('adminModel').innerHTML = chain;
+      var coupons = (data.coupons || []).map(function(c) {
+        return '<div class="admin-row"><span class="tag tag-coupon">' + escHtml(c.code) + '</span> +' + escHtml(c.credits) +
+          ' credits · used ' + escHtml(c.uses) + (Number(c.maxUses) > 0 ? '/' + escHtml(c.maxUses) : '') +
+          '<div class="meta">' + escHtml(c.label) + ' · ' + escHtml(c.source || 'static') +
+          (c.expiresAt ? ' · expires ' + escHtml(c.expiresAt) : '') + '</div></div>';
+      }).join('');
+      document.getElementById('adminCoupons').innerHTML = coupons || '<div class="admin-row">No coupons.</div>';
+      var reports = (data.reports || []).map(function(r) {
+        var isFeature = r.type === 'feature';
+        return '<div class="admin-row"><span class="tag ' + (isFeature ? 'tag-feature' : 'tag-bug') + '">' +
+          (isFeature ? 'FEATURE' : 'BUG') + '</span><b>' + escHtml(r.title) + '</b>' +
+          '<div class="meta">' + escHtml(r.email || 'no email') + ' · ' + escHtml(r.createdAt || '') +
+          (r.status ? ' · ' + escHtml(r.status) : '') + '</div>' +
+          '<div style="margin-top:4px; white-space:pre-wrap;">' + escHtml(r.description) + '</div></div>';
+      }).join('');
+      document.getElementById('adminReports').innerHTML = reports || '<div class="admin-row">No reports yet.</div>';
+    }
+    async function unlockAdmin() {
+      var input = document.getElementById('adminKeyInput');
+      var st = document.getElementById('adminStatus');
+      if (input && input.value.trim()) {
+        try { sessionStorage.setItem('humanizer_admin_key', input.value.trim()); } catch (e) {}
+      }
+      if (!getAdminKey()) { st.textContent = 'Enter the admin key.'; return; }
+      st.textContent = 'Checking...';
+      var r = await adminApi('/admin/overview');
+      if (!r.ok) {
+        st.textContent = (r.data && r.data.error) || 'Admin access denied';
+        document.getElementById('adminPanel').style.display = 'none';
+        document.getElementById('adminLock').style.display = '';
+        return;
+      }
+      st.textContent = '';
+      document.getElementById('adminLock').style.display = 'none';
+      document.getElementById('adminPanel').style.display = '';
+      renderAdmin(r.data);
+    }
+    async function createAdminCoupon() {
+      var st = document.getElementById('couponAdminStatus');
+      var code = document.getElementById('newCouponCode').value.trim();
+      var credits = Number(document.getElementById('newCouponCredits').value);
+      var label = document.getElementById('newCouponLabel').value.trim();
+      var maxUsesRaw = document.getElementById('newCouponMaxUses').value.trim();
+      if (!code) { st.textContent = 'Coupon code required.'; return; }
+      st.textContent = 'Creating...';
+      var payload = { code: code, credits: credits, label: label || 'Coupon' };
+      if (maxUsesRaw !== '') payload.maxUses = Number(maxUsesRaw);
+      var r = await adminApi('/admin/coupons', { method: 'POST', body: JSON.stringify(payload) });
+      if (r.ok) {
+        st.textContent = 'Coupon ' + r.data.coupon.code + ' created.';
+        document.getElementById('newCouponCode').value = '';
+        document.getElementById('newCouponLabel').value = '';
+        unlockAdmin();
+      } else {
+        st.textContent = (r.data && r.data.error) || 'Failed';
+      }
+    }
+
+    // Wire version / coupon / admin modals to load on open
     var _openModal = openModal;
     openModal = function(id) {
       _openModal(id);
       if (id === 'versionModal') loadVersions();
       if (id === 'couponModal') refreshCredits();
+      if (id === 'adminModal') {
+        var keyInput = document.getElementById('adminKeyInput');
+        if (keyInput && !keyInput.value) keyInput.value = getAdminKey();
+        if (getAdminKey()) unlockAdmin();
+      }
     };
+
+    // Wire dedicated auth page links for the /humanizer prefix.
+    (function wireAuthLinks() {
+      var lp = document.getElementById('loginPageLink');
+      var rp = document.getElementById('registerPageLink');
+      if (lp) lp.href = APP_BASE + '/login';
+      if (rp) rp.href = APP_BASE + '/register';
+    })();
 
     // After auto-loop completes, prompt for email (lead capture) if not logged in
     function maybePromptEmail() {

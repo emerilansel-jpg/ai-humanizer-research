@@ -33,6 +33,11 @@ function test(name, fn) {
   console.log(`PASS ${name}`);
 }
 
+function serverHasAdminGate(root) {
+  const src = fs.readFileSync(path.join(root, 'engine/server.js'), 'utf8');
+  return src.includes('async function checkAdmin') && (src.includes('ADMIN_KEY') || src.includes('adminConfig(')) && !src.includes("!== 'ADMIN'");
+}
+
 (async () => {
   console.log('=== Deterministic Unit Tests ===');
 
@@ -513,7 +518,7 @@ function test(name, fn) {
     }
     for (const rel of ['build_worker.js', 'worker.js', 'engine/server.js']) {
       const src = fs.readFileSync(path.join(root, rel), 'utf8');
-      assert(/if \(job\) \{ job\.error = err\.message; job\.doneFlag = true; \}[\s\S]{0,700}refund/.test(src), `${rel} must refund inside the failure path`);
+      assert(/if \(job\) \{ job\.error = (?:safeMessage|err\.message); job\.doneFlag = true; \}[\s\S]{0,700}refund/.test(src), `${rel} must refund inside the failure path`);
     }
     const eng = fs.readFileSync(path.join(root, 'engine/humanizer.js'), 'utf8');
     assert(eng.includes('failedChunks: 0'), 'engine loops must start failedChunks at 0');
@@ -607,6 +612,125 @@ People are trading clicks for plain questions, so getting seen now depends on ho
     assert(/version: 'v49'/.test(fs.readFileSync(path.join(root, 'engine/store.js'), 'utf8')), 'store.js must carry VERSION_LOG v49');
     assert(/version: 'v49'/.test(fs.readFileSync(path.join(root, 'build_worker.js'), 'utf8')), 'build_worker.js must carry VERSION_LOG v49');
     assert(/version: 'v49'/.test(fs.readFileSync(path.join(root, 'worker.js'), 'utf8')), 'worker.js must carry VERSION_LOG v49');
+  });
+
+  await test('Test 23: Model/provider details are admin-only (v50)', () => {
+    const store = require('./store.js');
+    const root = path.join(__dirname, '..');
+
+    // Every model/provider name is scrubbed on the public surface.
+    const dirty = 'Deadline on mimo-v2.6-flash via PesatRouter at api.pesatrouter.com and api.xiaomimimo.com (MIMO_API_KEY / PESATROUTER_API_KEY)';
+    const clean = store.sanitizeModelInfo(dirty);
+    assert(!/mimo|pesat|xiaomi/i.test(clean), 'sanitizeModelInfo must remove every model/provider name: ' + clean);
+    assert(clean.includes('rewrite engine'), 'sanitized text should stay readable');
+
+    // Public version log is scrubbed and includes v50.
+    const pub = store.publicVersionLog(store.VERSION_LOG);
+    assert(pub.some(v => v.version === 'v50'), 'public version log must include v50');
+    for (const v of pub) {
+      assert(!/mimo|pesatrouter|xiaomimimo/i.test(v.note), `public version note leaks model info (${v.version}): ${v.note}`);
+    }
+    // Admin-only helper still exposes the real configuration.
+    const info = store.getModelInfo({ MIMO_API_KEY: 'k' });
+    assert(info.activeChain[0].provider === 'Mimo', 'admin model info must expose the primary provider');
+    assert(info.activeChain[0].models.includes('mimo-v2.6-flash'), 'admin model info must expose the real model');
+
+    // Admin key is never hardcoded.
+    for (const rel of ['engine/server.js', 'build_worker.js', 'worker.js']) {
+      const src = fs.readFileSync(path.join(root, rel), 'utf8');
+      assert(!src.includes("!== 'ADMIN'"), `${rel} must not hardcode the ADMIN key`);
+      assert(src.includes('ADMIN_KEY') || src.includes('adminConfig('), `${rel} must read the admin key from configuration`);
+      assert(src.includes('checkAdmin'), `${rel} must gate admin routes`);
+      assert(src.includes('publicVersionLog'), `${rel} must scrub the public version log`);
+    }
+
+    // Public UI files never mention the model or provider.
+    for (const rel of ['engine/index.html', 'engine/auth.html']) {
+      const html = fs.readFileSync(path.join(root, rel), 'utf8');
+      assert(!/mimo|pesatrouter|xiaomimimo/i.test(html), `${rel} must not expose model/provider names`);
+    }
+
+    // Worker serves dedicated auth pages and admin overview/coupons endpoints.
+    const worker = fs.readFileSync(path.join(root, 'worker.js'), 'utf8');
+    assert(worker.includes('AUTH_CONTENT'), 'worker must embed the auth page');
+    assert(worker.includes("pathname === '/login'") && worker.includes("pathname === '/register'"), 'worker must serve login/register pages');
+    assert(worker.includes('/api/admin/overview') && worker.includes('/api/admin/coupons'), 'worker must expose admin endpoints');
+    assert(serverHasAdminGate(root), 'server must gate admin endpoints');
+  });
+
+  await test('Test 24: Coupons, credits, and feedback intake (v50)', async () => {
+    const store = require('./store.js');
+    const root = path.join(__dirname, '..');
+    const mem = new Map();
+    const fakeStore = {
+      async get(k, fb) { return mem.has(k) ? mem.get(k) : fb; },
+      async put(k, v) { mem.set(k, v); },
+      async del(k) { mem.delete(k); }
+    };
+
+    assert(store.normalizeCouponCode(' beta-friends ') === 'BETA-FRIENDS', 'coupon codes are normalized');
+    assert(store.validateCouponCode('BETA-FRIENDS') === true, 'valid coupon code accepted');
+    assert(store.validateCouponCode('AB') === false, 'short coupon code rejected');
+    assert(store.validateCouponCode('bad code!') === false, 'invalid coupon characters rejected');
+
+    // Fresh credit records start at zero so registration grants exactly 50.
+    const fresh = await store.ensureCredits(fakeStore, 'u_new');
+    assert(fresh.balance === 0, 'fresh credit balance must start at zero');
+    const afterReg = await store.addCredits(fakeStore, 'u_new', store.FREE_CREDITS, 'register');
+    assert(afterReg.balance === 50, 'registration must grant exactly 50 credits');
+
+    // One redemption per user.
+    const first = await store.redeemCoupon(fakeStore, 'u1', 'beta-friends');
+    assert(first.status === 200 && first.body.added === 100 && first.body.credits === 100, 'first coupon redemption succeeds');
+    const second = await store.redeemCoupon(fakeStore, 'u1', 'BETA-FRIENDS');
+    assert(second.status === 409, 'same account cannot redeem a coupon twice');
+    const other = await store.redeemCoupon(fakeStore, 'u2', 'BETA-FRIENDS');
+    assert(other.status === 200, 'another account can redeem the same coupon');
+    const invalid = await store.redeemCoupon(fakeStore, 'u2', 'NOPE-NOPE');
+    assert(invalid.status === 404, 'unknown coupon is rejected');
+
+    // Admin-created custom coupon with a total use cap.
+    const bad = await store.createCoupon(fakeStore, { code: 'WAVE2', credits: 0 });
+    assert(bad.status === 400, 'coupon with zero credits is rejected');
+    const created = await store.createCoupon(fakeStore, { code: 'wave2', credits: 25, label: 'Wave 2', maxUses: 2 });
+    assert(created.status === 200 && created.body.coupon.code === 'WAVE2', 'admin can create a custom coupon');
+    const dup = await store.createCoupon(fakeStore, { code: 'WAVE2', credits: 25 });
+    assert(dup.status === 409, 'duplicate coupon code is rejected');
+    assert((await store.redeemCoupon(fakeStore, 'u3', 'WAVE2')).status === 200, 'custom coupon redeem 1');
+    assert((await store.redeemCoupon(fakeStore, 'u4', 'WAVE2')).status === 200, 'custom coupon redeem 2');
+    const capped = await store.redeemCoupon(fakeStore, 'u5', 'WAVE2');
+    assert(capped.status === 410, 'coupon stops at maxUses');
+    const listed = await store.listCoupons(fakeStore);
+    const wave = listed.find(c => c.code === 'WAVE2');
+    assert(wave && wave.uses === 2 && wave.source === 'custom', 'coupon list reports uses and source');
+
+    // Admin config + constant-time compare.
+    const cfg = store.adminConfig({ ADMIN_KEY: 's3cret', ADMIN_EMAILS: 'Admin@Example.com, second@example.com' });
+    assert(cfg.adminKey === 's3cret' && cfg.adminEmails.length === 2 && cfg.adminEmails[0] === 'admin@example.com', 'adminConfig parses env');
+    assert(store.safeEqualStr('abc', 'abc') === true && store.safeEqualStr('abc', 'abd') === false && store.safeEqualStr('', '') === false, 'safeEqualStr compares safely');
+
+    // Auth page + feedback intake + server parity.
+    const authHtml = fs.readFileSync(path.join(root, 'engine/auth.html'), 'utf8');
+    assert(authHtml.includes('id="loginForm"') && authHtml.includes('id="registerForm"'), 'auth page has login and register forms');
+    assert(authHtml.includes("post('/login'") && authHtml.includes("post('/register'"), 'auth page posts to login/register');
+    const html = fs.readFileSync(path.join(root, 'engine/index.html'), 'utf8');
+    assert(html.includes('id="bugType"') && html.includes("value=\"feature\""), 'feedback modal offers bug and feature types');
+    assert(!html.includes('AIHUMAN-FREE100'), 'UI must not hardcode a coupon code in placeholder');
+    assert(html.includes('id="adminModal"') && html.includes('/admin/overview'), 'UI has an admin-gated panel');
+    for (const rel of ['engine/server.js', 'worker.js']) {
+      const src = fs.readFileSync(path.join(root, rel), 'utf8');
+      assert(src.includes("kind = String(type || 'bug')") || src.includes("const kind = String(type || 'bug')"), `${rel} must accept feature requests`);
+      assert(src.includes("type: kind"), `${rel} must store the feedback type`);
+      assert(src.includes('/api/admin/overview'), `${rel} must expose admin overview`);
+    }
+    // Worker and server mirror the same key route points.
+    const serverSrc = fs.readFileSync(path.join(root, 'engine/server.js'), 'utf8');
+    const workerSrc = fs.readFileSync(path.join(root, 'worker.js'), 'utf8');
+    for (const needle of ['redeemCoupon', 'listCoupons', 'createCoupon', 'sanitizeModelInfo', 'publicVersionLog', 'getModelInfo']) {
+      assert(serverSrc.includes(needle), `server must use ${needle}`);
+      assert(workerSrc.includes(needle), `worker must use ${needle}`);
+    }
+    assert(serverSrc.includes("req.url === '/login'") && serverSrc.includes("req.url === '/register'"), 'server serves auth pages');
   });
 
   console.log('\nALL DETERMINISTIC UNIT TESTS PASSED.');

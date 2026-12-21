@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Log in or Register - AI Humanizer Studio</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <style>
+    :root {
+      --bg: #090d16;
+      --panel: #111827;
+      --border: #374151;
+      --text: #f9fafb;
+      --muted: #9ca3af;
+      --accent: #38bdf8;
+      --green: #22c55e;
+      --red: #ef4444;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      line-height: 1.5;
+    }
+    .auth-card {
+      width: 100%;
+      max-width: 420px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 26px;
+      box-shadow: 0 20px 60px rgba(0, 0, 0, 0.45);
+    }
+    .brand { font-size: 1.15rem; font-weight: 800; margin-bottom: 4px; }
+    .brand span { color: var(--accent); }
+    .sub { color: var(--muted); font-size: 0.84rem; margin-bottom: 18px; }
+    .tabs { display: flex; gap: 6px; background: #030712; border: 1px solid var(--border); border-radius: 9px; padding: 4px; margin-bottom: 18px; }
+    .tab {
+      flex: 1;
+      background: transparent;
+      border: none;
+      color: var(--muted);
+      padding: 9px 10px;
+      border-radius: 6px;
+      font-weight: 700;
+      font-size: 0.86rem;
+      cursor: pointer;
+      text-decoration: none;
+      text-align: center;
+    }
+    .tab.active { background: #1f2937; color: #fff; }
+    label { display: block; font-size: 0.78rem; color: var(--muted); margin-bottom: 6px; font-weight: 600; }
+    input {
+      width: 100%;
+      margin-bottom: 12px;
+      padding: 10px 12px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      color: var(--text);
+      font-size: 0.92rem;
+      outline: none;
+    }
+    input:focus { border-color: var(--accent); }
+    .btn {
+      width: 100%;
+      padding: 11px 14px;
+      border: none;
+      border-radius: 8px;
+      background: linear-gradient(135deg, #2563eb, #7c3aed);
+      color: #fff;
+      font-weight: 800;
+      font-size: 0.92rem;
+      cursor: pointer;
+    }
+    .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+    .status { min-height: 20px; font-size: 0.82rem; margin-top: 10px; color: var(--muted); }
+    .status.ok { color: var(--green); }
+    .status.err { color: var(--red); }
+    .perks { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--border); font-size: 0.78rem; color: var(--muted); }
+    .perks li { margin-left: 18px; margin-top: 3px; }
+    .back { display: inline-block; margin-top: 14px; color: var(--accent); font-size: 0.8rem; text-decoration: none; }
+    .back:hover { text-decoration: underline; }
+  </style>
+</head>
+<body>
+  <main class="auth-card">
+    <div class="brand">AI Humanizer <span>Studio</span></div>
+    <div class="sub">Beta access - register free and get 50 starter credits.</div>
+
+    <div class="tabs">
+      <a class="tab" id="tabLogin" href="#">Log in</a>
+      <a class="tab" id="tabRegister" href="#">Register</a>
+    </div>
+
+    <!-- Login form -->
+    <form id="loginForm" autocomplete="on">
+      <label for="loginEmail">Email</label>
+      <input id="loginEmail" type="email" placeholder="you@example.com" required autocomplete="email">
+      <label for="loginPassword">Password</label>
+      <input id="loginPassword" type="password" placeholder="Your password" required autocomplete="current-password">
+      <button class="btn" id="loginBtn" type="submit">Log in</button>
+      <div class="status" id="loginStatus"></div>
+    </form>
+
+    <!-- Register form -->
+    <form id="registerForm" autocomplete="on" style="display:none;">
+      <label for="regEmail">Email</label>
+      <input id="regEmail" type="email" placeholder="you@example.com" required autocomplete="email">
+      <label for="regPassword">Password (min 8 characters)</label>
+      <input id="regPassword" type="password" placeholder="Create a password" required minlength="8" autocomplete="new-password">
+      <button class="btn" id="registerBtn" type="submit">Create free account</button>
+      <div class="status" id="regStatus"></div>
+    </form>
+
+    <div class="perks">
+      <strong>What you get</strong>
+      <ul>
+        <li>50 free credits on sign-up (1 full Auto-Loop run costs 10).</li>
+        <li>Beta coupon codes add extra credits.</li>
+        <li>Bug reports and feature requests welcome inside the studio.</li>
+      </ul>
+    </div>
+    <a class="back" id="backLink" href="/">← Back to studio</a>
+  </main>
+
+  <script>
+    (function () {
+      var path = window.location.pathname || '';
+      var inHumanizer = path.indexOf('/humanizer') !== -1;
+      var API = inHumanizer ? '/api/humanizer' : '/api';
+      var APP = inHumanizer ? '/humanizer' : '/';
+      var LOGIN_PATH = (inHumanizer ? '/humanizer' : '') + '/login';
+      var REGISTER_PATH = (inHumanizer ? '/humanizer' : '') + '/register';
+      var params = new URLSearchParams(window.location.search || '');
+      var next = params.get('next');
+      if (!next || next.charAt(0) !== '/' || next.charAt(1) === '/' || next.indexOf('\\') !== -1) next = APP;
+
+      var loginForm = document.getElementById('loginForm');
+      var registerForm = document.getElementById('registerForm');
+      var tabLogin = document.getElementById('tabLogin');
+      var tabRegister = document.getElementById('tabRegister');
+      var backLink = document.getElementById('backLink');
+      tabLogin.href = LOGIN_PATH;
+      tabRegister.href = REGISTER_PATH;
+      backLink.href = APP;
+
+      function showMode(mode) {
+        var reg = mode === 'register';
+        loginForm.style.display = reg ? 'none' : '';
+        registerForm.style.display = reg ? '' : 'none';
+        tabLogin.className = 'tab' + (reg ? '' : ' active');
+        tabRegister.className = 'tab' + (reg ? ' active' : '');
+        document.title = (reg ? 'Register' : 'Log in') + ' - AI Humanizer Studio';
+      }
+      showMode(path.toLowerCase().indexOf('register') !== -1 ? 'register' : 'login');
+
+      function setStatus(el, text, kind) {
+        el.textContent = text || '';
+        el.className = 'status' + (kind ? ' ' + kind : '');
+      }
+
+      async function post(pathname, body) {
+        var res = await fetch(API + pathname, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body)
+        });
+        var data = null;
+        try { data = await res.json(); } catch (e) {}
+        return { ok: res.ok, status: res.status, data: data || {} };
+      }
+
+      loginForm.addEventListener('submit', async function (e) {
+        e.preventDefault();
+        var btn = document.getElementById('loginBtn');
+        var st = document.getElementById('loginStatus');
+        var em = document.getElementById('loginEmail').value.trim();
+        var pw = document.getElementById('loginPassword').value;
+        btn.disabled = true;
+        setStatus(st, 'Logging in...');
+        try {
+          var r = await post('/login', { email: em, password: pw });
+          if (r.ok) {
+            setStatus(st, 'Welcome back! Redirecting...', 'ok');
+            window.location.href = next;
+            return;
+          }
+          setStatus(st, (r.data && r.data.error) || 'Login failed', 'err');
+        } catch (err) {
+          setStatus(st, 'Network error. Please try again.', 'err');
+        } finally {
+          btn.disabled = false;
+        }
+      });
+
+      registerForm.addEventListener('submit', async function (e) {
+        e.preventDefault();
+        var btn = document.getElementById('registerBtn');
+        var st = document.getElementById('regStatus');
+        var em = document.getElementById('regEmail').value.trim();
+        var pw = document.getElementById('regPassword').value;
+        if (pw.length < 8) {
+          setStatus(st, 'Password must be at least 8 characters.', 'err');
+          return;
+        }
+        btn.disabled = true;
+        setStatus(st, 'Creating account...');
+        try {
+          var r = await post('/register', { email: em, password: pw });
+          if (r.ok) {
+            var credits = (r.data && typeof r.data.credits === 'number') ? r.data.credits : 50;
+            setStatus(st, 'Account created! ' + credits + ' free credits added. Redirecting...', 'ok');
+            window.location.href = next;
+            return;
+          }
+          setStatus(st, (r.data && r.data.error) || 'Registration failed', 'err');
+        } catch (err) {
+          setStatus(st, 'Network error. Please try again.', 'err');
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    })();
+  </script>
+</body>
+</html>

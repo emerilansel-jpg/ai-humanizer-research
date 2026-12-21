@@ -15,20 +15,47 @@ const {
   createStore,
   hashPassword,
   randomToken,
+  tokenFromRequest,
   currentUser,
   ensureCredits,
   addCredits,
   VERSION_LOG,
-  COUPONS,
   RUN_COST,
-  FREE_CREDITS
+  FREE_CREDITS,
+  sanitizeModelInfo,
+  publicVersionLog,
+  redeemCoupon,
+  listCoupons,
+  createCoupon,
+  adminConfig,
+  safeEqualStr,
+  getModelInfo
 } = require('./store.js');
 
 const PORT = 3000;
 const HTML_PATH = path.join(__dirname, 'index.html');
+const AUTH_HTML_PATH = path.join(__dirname, 'auth.html');
 
 // Local dev uses the JSON-file store; swap in a KV namespace for Workers parity.
 const store = createStore(null);
+
+// Admin gate: valid X-Admin-Key, or a logged-in user whose email is listed in
+// ADMIN_EMAILS. If neither is configured, admin endpoints are disabled.
+async function checkAdmin(req) {
+  const cfg = adminConfig(process.env);
+  if (!cfg.adminKey && cfg.adminEmails.length === 0) {
+    return { ok: false, status: 503, error: 'Admin access not configured' };
+  }
+  const provided = req.headers['x-admin-key'] || '';
+  if (cfg.adminKey && provided && safeEqualStr(provided, cfg.adminKey)) return { ok: true };
+  if (cfg.adminEmails.length) {
+    const user = await currentUser(store, cookieOf(req), authOf(req));
+    if (user && cfg.adminEmails.includes(String(user.email || '').toLowerCase())) {
+      return { ok: true, user };
+    }
+  }
+  return { ok: false, status: 401, error: 'Admin access required' };
+}
 
 // In-memory progress store keyed by job id. One entry per auto-loop run;
 // readers poll GET /api/progress?id=... — no SSE (event-stream support on
@@ -59,7 +86,7 @@ const server = http.createServer(async (req, res) => {
   // CORS and Cache Control
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Admin-Key');
 
   if (req.method === 'OPTIONS') {
     res.writeHead(204);
@@ -75,6 +102,21 @@ const server = http.createServer(async (req, res) => {
     } catch (err) {
       res.writeHead(500, { 'Content-Type': 'text/plain' });
       return res.end('Error loading index.html: ' + err.message);
+    }
+  }
+
+  // Dedicated login / register pages for beta users.
+  if ((req.method === 'GET' || req.method === 'HEAD') &&
+      (req.url === '/login' || req.url === '/register' || req.url === '/humanizer/login' || req.url === '/humanizer/register' ||
+       req.url === '/humanizer/login/' || req.url === '/humanizer/register/')) {
+    try {
+      const authHtml = fs.readFileSync(AUTH_HTML_PATH, 'utf8');
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      if (req.method === 'HEAD') return res.end();
+      return res.end(authHtml);
+    } catch (err) {
+      res.writeHead(500, { 'Content-Type': 'text/plain' });
+      return res.end('Error loading auth page: ' + err.message);
     }
   }
 
@@ -97,9 +139,9 @@ const server = http.createServer(async (req, res) => {
       await addCredits(store, id, FREE_CREDITS, 'register');
       const token = randomToken(32);
       await store.put('sess:' + token, { user: id, createdAt: new Date().toISOString() });
-      return json(res, 200, { user: publicUser(user), token }, { 'Set-Cookie': 'humanizer_token=' + token + '; Path=/; HttpOnly; Max-Age=2592000' });
+      return json(res, 200, { user: publicUser(user), token, credits: FREE_CREDITS }, { 'Set-Cookie': 'humanizer_token=' + token + '; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000' });
     } catch (err) {
-      return json(res, 500, { error: err.message });
+      return json(res, 500, { error: sanitizeModelInfo(err.message) });
     }
   }
 
@@ -115,16 +157,16 @@ const server = http.createServer(async (req, res) => {
       }
       const token = randomToken(32);
       await store.put('sess:' + token, { user: user.id, createdAt: new Date().toISOString() });
-      return json(res, 200, { user: publicUser(user), token }, { 'Set-Cookie': 'humanizer_token=' + token + '; Path=/; HttpOnly; Max-Age=2592000' });
+      return json(res, 200, { user: publicUser(user), token }, { 'Set-Cookie': 'humanizer_token=' + token + '; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000' });
     } catch (err) {
-      return json(res, 500, { error: err.message });
+      return json(res, 500, { error: sanitizeModelInfo(err.message) });
     }
   }
 
   if (req.method === 'POST' && (req.url === '/api/logout' || req.url === '/api/humanizer/logout')) {
-    const token = (cookieOf(req).match(/(?:^|;\s*)humanizer_token=([a-f0-9]{64})/) || [])[1];
+    const token = tokenFromRequest(cookieOf(req), authOf(req));
     if (token) await store.del('sess:' + token);
-    return json(res, 200, { ok: true }, { 'Set-Cookie': 'humanizer_token=; Path=/; HttpOnly; Max-Age=0' });
+    return json(res, 200, { ok: true }, { 'Set-Cookie': 'humanizer_token=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0' });
   }
 
   if (req.method === 'GET' && (req.url === '/api/me' || req.url === '/api/humanizer/me')) {
@@ -142,24 +184,59 @@ const server = http.createServer(async (req, res) => {
     return json(res, 200, { credits: credits.balance, history: credits.history });
   }
 
-  // ---- Coupon redemption ----
+  // ---- Coupon redemption (per-user once, maxUses enforced) ----
   if (req.method === 'POST' && (req.url === '/api/apply-coupon' || req.url === '/api/humanizer/apply-coupon')) {
     try {
       const user = await currentUser(store, cookieOf(req), authOf(req));
       if (!user) return json(res, 401, { error: 'Not logged in' });
       const { code } = JSON.parse((await readBody(req)) || '{}');
-      const coupon = COUPONS[String(code || '').trim().toUpperCase()];
-      if (!coupon) return json(res, 404, { error: 'Invalid coupon code' });
-      const credits = await addCredits(store, user.id, coupon.credits, 'coupon:' + code);
-      return json(res, 200, { ok: true, added: coupon.credits, credits: credits.balance, label: coupon.label });
+      const out = await redeemCoupon(store, user.id, code);
+      return json(res, out.status, out.body);
     } catch (err) {
-      return json(res, 500, { error: err.message });
+      return json(res, 500, { error: sanitizeModelInfo(err.message) });
     }
   }
 
-  // ---- Version log (public) ----
+  // ---- Version log (public, model names scrubbed) ----
   if (req.method === 'GET' && (req.url === '/api/version-log' || req.url === '/api/humanizer/version-log')) {
-    return json(res, 200, { versions: VERSION_LOG });
+    return json(res, 200, { versions: publicVersionLog(VERSION_LOG) });
+  }
+
+  // ---- Admin: model details, coupons, reports/feature requests ----
+  if (req.method === 'GET' && (req.url === '/api/admin/overview' || req.url === '/api/humanizer/admin/overview')) {
+    const gate = await checkAdmin(req);
+    if (!gate.ok) return json(res, gate.status, { error: gate.error });
+    const idx = (await store.get('report-idx', [])) || [];
+    const reports = [];
+    for (const id of idx.slice(-100).reverse()) {
+      const r = await store.get('report:' + id, null);
+      if (r) reports.push(r);
+    }
+    return json(res, 200, {
+      model: getModelInfo(process.env),
+      versionLog: VERSION_LOG,
+      coupons: await listCoupons(store),
+      reports,
+      totalReports: idx.length
+    });
+  }
+
+  if (req.method === 'GET' && (req.url === '/api/admin/coupons' || req.url === '/api/humanizer/admin/coupons')) {
+    const gate = await checkAdmin(req);
+    if (!gate.ok) return json(res, gate.status, { error: gate.error });
+    return json(res, 200, { coupons: await listCoupons(store) });
+  }
+
+  if (req.method === 'POST' && (req.url === '/api/admin/coupons' || req.url === '/api/humanizer/admin/coupons')) {
+    const gate = await checkAdmin(req);
+    if (!gate.ok) return json(res, gate.status, { error: gate.error });
+    try {
+      const input = JSON.parse((await readBody(req)) || '{}');
+      const out = await createCoupon(store, input);
+      return json(res, out.status, out.body);
+    } catch (err) {
+      return json(res, 500, { error: sanitizeModelInfo(err.message) });
+    }
   }
 
   // ---- Email capture (stored to KV; no SMTP yet) ----
@@ -175,23 +252,25 @@ const server = http.createServer(async (req, res) => {
       }
       return json(res, 200, { ok: true });
     } catch (err) {
-      return json(res, 500, { error: err.message });
+      return json(res, 500, { error: sanitizeModelInfo(err.message) });
     }
   }
 
-  // ---- Bug reports ----
+  // ---- Bug reports / feature requests ----
   if (req.method === 'POST' && (req.url === '/api/reports' || req.url === '/api/humanizer/reports')) {
     try {
-      const { title, description, email } = JSON.parse((await readBody(req)) || '{}');
+      const { type, title, description, email } = JSON.parse((await readBody(req)) || '{}');
       const t = String(title || '').trim();
       const d = String(description || '').trim();
+      const kind = String(type || 'bug').trim().toLowerCase() === 'feature' ? 'feature' : 'bug';
       if (t.length < 3 || d.length < 10) return json(res, 400, { error: 'Title (min 3) and description (min 10) required' });
       const id = 'r_' + randomToken(8);
       const user = await currentUser(store, cookieOf(req), authOf(req));
       const report = {
-        id, title: t.slice(0, 200), description: d.slice(0, 4000),
-        email: String(email || '').trim().toLowerCase().slice(0, 200) || null,
+        id, type: kind, title: t.slice(0, 200), description: d.slice(0, 4000),
+        email: String(email || (user && user.email) || '').trim().toLowerCase().slice(0, 200) || null,
         userId: user ? user.id : null,
+        status: 'open',
         createdAt: new Date().toISOString()
       };
       await store.put('report:' + id, report);
@@ -199,22 +278,26 @@ const server = http.createServer(async (req, res) => {
       idx.push(id);
       if (idx.length > 500) idx.splice(0, idx.length - 500);
       await store.put('report-idx', idx);
-      return json(res, 200, { ok: true, id });
+      return json(res, 200, { ok: true, id, type: kind });
     } catch (err) {
-      return json(res, 500, { error: err.message });
+      return json(res, 500, { error: sanitizeModelInfo(err.message) });
     }
   }
 
   if (req.method === 'GET' && (req.url.startsWith('/api/reports') || req.url.startsWith('/api/humanizer/reports'))) {
-    if ((req.headers['x-admin-key'] || '') !== 'ADMIN') return json(res, 401, { error: 'Admin key required' });
+    const gate = await checkAdmin(req);
+    if (!gate.ok) return json(res, gate.status, { error: gate.error });
     const u = new URL(req.url, 'http://localhost');
     const limit = Math.min(parseInt(u.searchParams.get('limit') || '100', 10) || 100, 100);
+    const typeFilter = (u.searchParams.get('type') || '').toLowerCase();
     const idx = (await store.get('report-idx', [])) || [];
     const ids = idx.slice(-limit).reverse();
     const reports = [];
     for (const id of ids) {
       const r = await store.get('report:' + id, null);
-      if (r) reports.push(r);
+      if (!r) continue;
+      if (typeFilter && r.type !== typeFilter) continue;
+      reports.push(r);
     }
     return json(res, 200, { reports, total: idx.length });
   }
@@ -229,16 +312,29 @@ const server = http.createServer(async (req, res) => {
       const evaluation = analyzeSentences(text || '');
       return json(res, 200, { evaluation });
     } catch (err) {
-      return json(res, 500, { error: err.message });
+      return json(res, 500, { error: sanitizeModelInfo(err.message) });
     }
   }
 
   if (req.method === 'POST' && (req.url === '/api/auto-loop-humanize' || req.url === '/api/humanizer/auto-loop-humanize')) {
     let id = null;
     let user = null;
+    let charged = false;
     try {
       const { text, mode, jobId } = JSON.parse((await readBody(req)) || '{}');
       id = typeof jobId === 'string' && jobId ? jobId : 'job_' + Date.now();
+
+      // Beta access: auto-loop requires a logged-in account and charges credits.
+      // Guests could otherwise bypass the credit meter indefinitely.
+      user = await currentUser(store, cookieOf(req), authOf(req));
+      if (!user) return json(res, 401, { error: 'Please log in or create an account to use Auto-Loop.' });
+      const credits = await ensureCredits(store, user.id);
+      if (credits.balance < RUN_COST) return json(res, 402, { error: 'Insufficient credits. Redeem a coupon to add more.' });
+      credits.balance -= RUN_COST;
+      credits.history.push({ at: new Date().toISOString(), delta: -RUN_COST, reason: 'auto-loop' });
+      await store.put('credit:' + user.id, credits);
+      charged = true;
+
       const job = { phase: 'sanitize', done: 0, total: 0, doneFlag: false, error: null };
       progressJobs.set(id, job);
       // Bound the map: a runaway poller must not leak entries forever.
@@ -247,37 +343,28 @@ const server = http.createServer(async (req, res) => {
         if (oldest !== id) progressJobs.delete(oldest);
       }
 
-      // Charge logged-in users before the run; refuse when out of credits.
-      user = await currentUser(store, cookieOf(req), authOf(req));
-      if (user) {
-        const credits = await ensureCredits(store, user.id);
-        if (credits.balance < RUN_COST) return json(res, 402, { error: 'Insufficient credits' });
-        credits.balance -= RUN_COST;
-        credits.history.push({ at: new Date().toISOString(), delta: -RUN_COST, reason: 'auto-loop' });
-        await store.put('credit:' + user.id, credits);
-      }
-
       const result = await autoLoopHumanize(text || '', mode || 'academic_turnitin', (p) => {
         job.phase = p.phase;
         job.done = p.done;
         job.total = p.total;
       }, { timeBudgetMs: 240000 });
       job.doneFlag = true;
-      const credits = user ? await ensureCredits(store, user.id) : null;
-      return json(res, 200, Object.assign({}, result, credits ? { credits: credits.balance } : {}));
+      const creditsAfter = await ensureCredits(store, user.id);
+      return json(res, 200, Object.assign({}, result, { credits: creditsAfter.balance }));
     } catch (err) {
+      const safeMessage = sanitizeModelInfo(err.message);
       const job = id && progressJobs.get(id);
-      if (job) { job.error = err.message; job.doneFlag = true; }
+      if (job) { job.error = safeMessage; job.doneFlag = true; }
       // A failed run must not keep the charge.
       try {
-        if (user) {
+        if (charged && user) {
           const c = await ensureCredits(store, user.id);
           c.balance += RUN_COST;
           c.history.push({ at: new Date().toISOString(), delta: RUN_COST, reason: 'auto-loop refund (failed run)' });
           await store.put('credit:' + user.id, c);
         }
       } catch (e) {}
-      return json(res, 500, { error: err.message, code: err.code || null, detail: err.detail || null });
+      return json(res, 500, { error: safeMessage, code: err.code || null, detail: err.detail ? sanitizeModelInfo(err.detail) : null });
     }
   }
 
@@ -297,21 +384,25 @@ const server = http.createServer(async (req, res) => {
 
   if (req.method === 'POST' && (req.url === '/api/live-scan-turnitin' || req.url === '/api/humanizer/live-scan-turnitin')) {
     try {
+      const user = await currentUser(store, cookieOf(req), authOf(req));
+      if (!user) return json(res, 401, { error: 'Please log in to use live scans.' });
       const { text } = JSON.parse((await readBody(req)) || '{}');
       const liveData = await scanTurnitinLive(text || '');
       return json(res, 200, { liveData });
     } catch (err) {
-      return json(res, 500, { error: err.message });
+      return json(res, 500, { error: sanitizeModelInfo(err.message) });
     }
   }
 
   if (req.method === 'POST' && (req.url === '/api/rehumanize-sentence' || req.url === '/api/humanizer/rehumanize-sentence')) {
     try {
+      const user = await currentUser(store, cookieOf(req), authOf(req));
+      if (!user) return json(res, 401, { error: 'Please log in to rewrite sentences.' });
       const { sentence, contextBefore, contextAfter, mode } = JSON.parse((await readBody(req)) || '{}');
       const rewritten = await rehumanizeSentence(sentence, contextBefore, contextAfter, mode || 'academic_turnitin');
       return json(res, 200, { rewritten });
     } catch (err) {
-      return json(res, 500, { error: err.message });
+      return json(res, 500, { error: sanitizeModelInfo(err.message) });
     }
   }
 

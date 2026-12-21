@@ -90,7 +90,8 @@ async function currentUser(store, cookieHeader, authHeader) {
 async function ensureCredits(store, userId) {
   const c = await store.get('credit:' + userId, null);
   if (c && typeof c === 'object' && typeof c.balance === 'number') return c;
-  const fresh = { balance: 50, history: [] };
+  // Start at zero so registration grants exactly FREE_CREDITS (not double).
+  const fresh = { balance: 0, history: [] };
   await store.put('credit:' + userId, fresh);
   return fresh;
 }
@@ -128,17 +129,183 @@ const VERSION_LOG = [
   { version: 'v44', date: '2026-12-14', note: 'The ZeroGPT entry is back in the scoreboard, score only: "100% AI", no warning icon and no verdict text. The gauge still uses the local estimator.' },
   { version: 'v43', date: '2026-12-14', note: 'Audit fixes on v42: pass-1 retry on the single-call path (one empty Mimo answer used to fail the whole run), rhythm pass now skips when the only risk comes from source-owned structure (bold list labels, colon lead-in), rhythm guard rejects a candidate that drops bold labels, loop report gains pass1Retries and totalCalls' },
   { version: 'v46', date: '2026-12-14', note: 'Fewer loops: the per-sentence repair (up to 6 calls) and the ZeroGPT flag repair (1 more call) merge into one batched repair call over up to 6 flagged sentences, and the live ZeroGPT score is advisory again (no rescan gate). Two ZeroGPT scans per run, not three. Loop report gains repairCalls, so totalCalls counts real calls.' },
-  { version: 'v49', date: '2026-12-16', note: 'QuillBot local score recalibrated on live 0% controls (Wikipedia human prose, GEO passage): no risk for absent contractions, short punch sentences, length CV, or natural repeated openers; risk now needs positive AI evidence (formula hits, corpus-phrase weight, stock transitions, extreme rhythm, parallel list structure). Wikipedia text 56 -> 0, GEO text 52 -> 0.' }
+  { version: 'v49', date: '2026-12-16', note: 'QuillBot local score recalibrated on live 0% controls (Wikipedia human prose, GEO passage): no risk for absent contractions, short punch sentences, length CV, or natural repeated openers; risk now needs positive AI evidence (formula hits, corpus-phrase weight, stock transitions, extreme rhythm, parallel list structure). Wikipedia text 56 -> 0, GEO text 52 -> 0.' },
+  { version: 'v50', date: '2026-12-21', note: 'Beta access: standalone login and register pages, one-time per-user coupon redemption with admin coupon creation, bug-report and feature-request intake, and admin-only model details (public version log and error messages no longer expose the rewrite model).' }
 ];
 
-// Single starter coupon; extend to a KV-backed table when more are needed.
+// Beta coupon codes. Redemption is tracked per user and per code (maxUses).
 const COUPONS = {
-  'AIHUMAN-FREE100': { credits: 100, label: 'Free 100 credits' }
+  'AIHUMAN-FREE100': { credits: 100, label: 'Free 100 credits', oncePerUser: true, maxUses: 100 },
+  'BETA-FRIENDS': { credits: 100, label: 'Beta friends - 100 free credits', oncePerUser: true, maxUses: 100 }
 };
 
 // Cost of one full auto-loop humanize run.
 const RUN_COST = 10;
 const FREE_CREDITS = 50;
+
+// Keep model/provider names out of every user-facing surface (errors, public
+// version log). Admin endpoints return the real configuration instead.
+function sanitizeModelInfo(value) {
+  return String(value == null ? '' : value)
+    .replace(/mimo-v[0-9a-z._-]*/gi, 'the rewrite engine')
+    .replace(/\bmimo\b/gi, 'the rewrite engine')
+    .replace(/api\.xiaomimimo\.com/gi, 'the upstream provider')
+    .replace(/xiaomimimo/gi, 'the upstream provider')
+    .replace(/(?:api\.)?pesatrouter\.com/gi, 'the fallback provider')
+    .replace(/\bpesatrouter\b/gi, 'the fallback engine')
+    .replace(/\bpesat(?:[-_ ]?(?:pro|flash|lite))?\b/gi, 'the fallback engine')
+    .replace(/MIMO_API_KEY/g, 'API configuration')
+    .replace(/PESATROUTER_API_KEY/g, 'API configuration')
+    .replace(/PESAT_API_KEY/g, 'API configuration');
+}
+
+function publicVersionLog(log) {
+  return (log || VERSION_LOG).map(v => ({
+    version: v.version,
+    date: v.date,
+    note: sanitizeModelInfo(v.note)
+  }));
+}
+
+// ----- Coupons (KV/store-backed with per-user + total use limits) -----
+function normalizeCouponCode(raw) {
+  return String(raw == null ? '' : raw).trim().toUpperCase();
+}
+function validateCouponCode(code) {
+  return /^[A-Z0-9][A-Z0-9_-]{2,30}$/.test(code);
+}
+async function loadCustomCoupons(store) {
+  const map = await store.get('coupons', {});
+  return map && typeof map === 'object' && !Array.isArray(map) ? map : {};
+}
+async function findCoupon(store, rawCode) {
+  const code = normalizeCouponCode(rawCode);
+  const custom = await loadCustomCoupons(store);
+  if (Object.prototype.hasOwnProperty.call(custom, code)) {
+    const c = custom[code];
+    return Object.assign({ oncePerUser: true, source: 'custom' }, c, { code });
+  }
+  const base = COUPONS[code];
+  return base ? Object.assign({ oncePerUser: true, source: 'static' }, base, { code }) : null;
+}
+async function redeemCoupon(store, userId, rawCode) {
+  const code = normalizeCouponCode(rawCode);
+  const coupon = await findCoupon(store, code);
+  if (!coupon) return { status: 404, body: { error: 'Invalid coupon code' } };
+  if (coupon.active === false) return { status: 410, body: { error: 'Coupon is no longer active' } };
+  if (coupon.expiresAt) {
+    const t = Date.parse(coupon.expiresAt);
+    if (!isFinite(t) || t < Date.now()) return { status: 410, body: { error: 'Coupon has expired' } };
+  }
+  if (coupon.oncePerUser !== false && await store.get('coupon-used:' + code + ':' + userId, null)) {
+    return { status: 409, body: { error: 'Coupon already redeemed on this account' } };
+  }
+  const maxUses = Number(coupon.maxUses) || 0;
+  const uses = Number(await store.get('coupon-uses:' + code, 0)) || 0;
+  if (maxUses > 0 && uses >= maxUses) {
+    return { status: 410, body: { error: 'Coupon has reached its redemption limit' } };
+  }
+  if (maxUses > 0) await store.put('coupon-uses:' + code, uses + 1);
+  if (coupon.oncePerUser !== false) {
+    await store.put('coupon-used:' + code + ':' + userId, { at: new Date().toISOString(), userId });
+  }
+  const credits = await addCredits(store, userId, Number(coupon.credits) || 0, 'coupon:' + code);
+  return {
+    status: 200,
+    body: { ok: true, added: Number(coupon.credits) || 0, credits: credits.balance, label: coupon.label || 'Coupon', code }
+  };
+}
+async function listCoupons(store) {
+  const custom = await loadCustomCoupons(store);
+  const merged = Object.assign({}, COUPONS, custom);
+  const out = [];
+  for (const code of Object.keys(merged)) {
+    const c = Object.assign({}, merged[code], { code });
+    c.uses = Number(await store.get('coupon-uses:' + code, 0)) || 0;
+    c.source = Object.prototype.hasOwnProperty.call(custom, code) ? 'custom' : 'static';
+    out.push(c);
+  }
+  return out;
+}
+async function createCoupon(store, input) {
+  const data = input && typeof input === 'object' ? input : {};
+  const code = normalizeCouponCode(data.code);
+  if (!validateCouponCode(code)) {
+    return { status: 400, body: { error: 'Code must be 3-31 chars: A-Z, 0-9, _ or -' } };
+  }
+  if (COUPONS[code]) return { status: 409, body: { error: 'Coupon code already exists' } };
+  const custom = await loadCustomCoupons(store);
+  if (Object.prototype.hasOwnProperty.call(custom, code)) {
+    return { status: 409, body: { error: 'Coupon code already exists' } };
+  }
+  const credits = Number(data.credits);
+  if (!Number.isInteger(credits) || credits < 1 || credits > 100000) {
+    return { status: 400, body: { error: 'Credits must be an integer between 1 and 100000' } };
+  }
+  let maxUses = 0;
+  if (data.maxUses !== undefined && data.maxUses !== null && data.maxUses !== '') {
+    maxUses = Number(data.maxUses);
+    if (!Number.isInteger(maxUses) || maxUses < 0 || maxUses > 1000000) {
+      return { status: 400, body: { error: 'maxUses must be an integer >= 0 (0 = unlimited)' } };
+    }
+  }
+  let expiresAt = null;
+  if (data.expiresAt) {
+    const t = Date.parse(data.expiresAt);
+    if (!isFinite(t)) return { status: 400, body: { error: 'Invalid expiresAt date' } };
+    expiresAt = new Date(t).toISOString();
+  }
+  const coupon = {
+    code,
+    credits,
+    label: String(data.label || 'Coupon').trim().slice(0, 100) || 'Coupon',
+    maxUses,
+    expiresAt,
+    oncePerUser: data.oncePerUser !== false,
+    active: true,
+    createdAt: new Date().toISOString(),
+    createdBy: 'admin'
+  };
+  custom[code] = coupon;
+  await store.put('coupons', custom);
+  return { status: 200, body: { ok: true, coupon: Object.assign({ uses: 0, source: 'custom' }, coupon) } };
+}
+
+// ----- Admin helpers -----
+function adminConfig(env) {
+  const e = env || process.env || {};
+  return {
+    adminKey: String(e.ADMIN_KEY || ''),
+    adminEmails: String(e.ADMIN_EMAILS || '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean)
+  };
+}
+function safeEqualStr(a, b) {
+  const x = String(a || ''), y = String(b || '');
+  if (!x || !y || x.length !== y.length) return false;
+  let diff = 0;
+  for (let i = 0; i < x.length; i++) diff |= x.charCodeAt(i) ^ y.charCodeAt(i);
+  return diff === 0;
+}
+
+// Real model/provider chain. Only returned by admin-authenticated endpoints.
+function getModelInfo(env) {
+  const e = env || process.env || {};
+  const mimoConfigured = Boolean(e.MIMO_API_KEY);
+  const pesatConfigured = Boolean(e.PESATROUTER_API_KEY || e.PESAT_API_KEY);
+  const primaryModel = e.MIMO_MODEL || 'mimo-v2.6-flash';
+  const primaryEndpoint = e.MIMO_URL || 'https://api.xiaomimimo.com/v1';
+  const pesatEndpoint = e.PESATROUTER_URL || 'https://api.pesatrouter.com/v1/chat/completions';
+  const pesatModels = ['pesat-pro', 'pesat-flash'];
+  const activeChain = mimoConfigured
+    ? [{ provider: 'Mimo', models: [primaryModel], endpoint: primaryEndpoint }]
+    : (pesatConfigured ? [{ provider: 'PesatRouter', models: pesatModels, endpoint: pesatEndpoint }] : []);
+  return {
+    activeChain,
+    configured: { mimo: mimoConfigured, pesatrouter: pesatConfigured },
+    primaryDefault: { provider: 'Mimo', model: primaryModel, endpoint: primaryEndpoint },
+    fallbackWhenNoPrimary: { provider: 'PesatRouter', models: pesatModels, endpoint: pesatEndpoint }
+  };
+}
 
 module.exports = {
   createStore,
@@ -151,5 +318,16 @@ module.exports = {
   VERSION_LOG,
   COUPONS,
   RUN_COST,
-  FREE_CREDITS
+  FREE_CREDITS,
+  sanitizeModelInfo,
+  publicVersionLog,
+  normalizeCouponCode,
+  validateCouponCode,
+  findCoupon,
+  redeemCoupon,
+  listCoupons,
+  createCoupon,
+  adminConfig,
+  safeEqualStr,
+  getModelInfo
 };
