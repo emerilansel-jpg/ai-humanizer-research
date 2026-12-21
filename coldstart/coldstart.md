@@ -1,5 +1,15 @@
 # Coldstart — AI Humanizer Engine & Research
 
+## 2026-12-21 — v50.1: admin password + alternative admin key
+
+- **Status:** DONE, gates PASS, committed `9156afc`, pushed, deployed. Local + live admin checks passed.
+- **User ask:** set the admin password to the user-chosen value (kept as Worker secret `ADMIN_KEY`; plaintext intentionally not written in this committed doc because the repo is public), while keeping the previous generated admin key usable as an alternative.
+- **Changes:** `adminConfig` now returns `adminKeys` — primary `ADMIN_KEY` first, followed by comma-separated `ADMIN_KEYS` and optional `ADMIN_ALT_KEY` (deduplicated). `checkAdmin` (engine server + Worker) accepts any configured key using the same constant-time `safeEqualStr` check. Admin modal wording now says "Admin password or key". No credentials are stored in HTML/source.
+- **Worker secrets:** `ADMIN_KEY` = primary password; `ADMIN_KEYS` = previous hex alternative key. `wrangler secret list` shows `ADMIN_KEY`, `ADMIN_KEYS`, `MIMO_API_KEY`, `PESATROUTER_API_KEY`. Rotate with `npx wrangler secret put ADMIN_KEY` / `ADMIN_KEYS`.
+- **Deploy:** `npx wrangler deploy` OK (wrangler 4.176.0, upload 219.56 KiB / gzip 56.91 KiB). Version ID `63ae95ca-6d63-4e51-b4d5-470639c9ace0`.
+- **Live check:** `/api/humanizer/admin/overview` → 200 with primary password, 200 with alternative key, 401 with wrong/missing key; admin model chain still returned only to admin; `/humanizer` shows updated admin wording.
+- **Gates:** `node build_worker.js` (241,212 bytes), `node --check` OK, unit **24/24 PASS** (Test 24 now covers primary + alternative admin key parsing), `npm run check:worker` PASS (parity ALL OK).
+
 ## 2026-12-21 — v50: beta access (auth pages, coupons, feedback intake, admin-only model info)
 
 - **Status:** DONE, gates PASS, committed `4c6324e`, pushed, deployed. Local server E2E + live Worker smoke passed.
