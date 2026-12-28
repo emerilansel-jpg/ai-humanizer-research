@@ -4,6 +4,8 @@ const tells = require('./engine/tells');
 
 const html = fs.readFileSync(path.join(__dirname, 'engine', 'index.html'), 'utf8');
 const authHtml = fs.readFileSync(path.join(__dirname, 'engine', 'auth.html'), 'utf8');
+const landingHtml = fs.readFileSync(path.join(__dirname, 'engine', 'landing.html'), 'utf8');
+const dashboardHtml = fs.readFileSync(path.join(__dirname, 'engine', 'dashboard.html'), 'utf8');
 
 // Inline the single-source-of-truth tell patterns as JSON so worker.js stays
 // a dependency-free single file while never drifting from engine/tells.js.
@@ -20,6 +22,8 @@ const workerCode = `// AI Humanizer Cloudflare Worker
 
 const HTML_CONTENT = ${JSON.stringify(html)};
 const AUTH_CONTENT = ${JSON.stringify(authHtml)};
+const LANDING_CONTENT = ${JSON.stringify(landingHtml)};
+const DASHBOARD_CONTENT = ${JSON.stringify(dashboardHtml)};
 
 // Layer A invisible / near-invisible Unicode set (watermarks-remover mark-classes):
 // zwj_family, bidi controls, tag_chars, variation_selector, private_use,
@@ -2009,7 +2013,8 @@ const VERSION_LOG = [
   { version: 'v43', date: '2026-12-14', note: 'Audit fixes on v42: pass-1 retry on the single-call path (one empty Mimo answer used to fail the whole run), rhythm pass now skips when the only risk comes from source-owned structure (bold list labels, colon lead-in), rhythm guard rejects a candidate that drops bold labels, loop report gains pass1Retries and totalCalls' },
   { version: 'v46', date: '2026-12-14', note: 'Fewer loops: the per-sentence repair (up to 6 calls) and the ZeroGPT flag repair (1 more call) merge into one batched repair call over up to 6 flagged sentences, and the live ZeroGPT score is advisory again (no rescan gate). Two ZeroGPT scans per run, not three. Loop report gains repairCalls, so totalCalls counts real calls.' },
   { version: 'v49', date: '2026-12-16', note: 'QuillBot local score recalibrated on live 0% controls (Wikipedia human prose, GEO passage): no risk for absent contractions, short punch sentences, length CV, or natural repeated openers; risk now needs positive AI evidence (formula hits, corpus-phrase weight, stock transitions, extreme rhythm, parallel list structure). Wikipedia text 56 -> 0, GEO text 52 -> 0.' },
-  { version: 'v50', date: '2026-12-21', note: 'Beta access: standalone login and register pages, one-time per-user coupon redemption with admin coupon creation, bug-report and feature-request intake, and admin-only model details (public version log and error messages no longer expose the rewrite model).' }
+  { version: 'v50', date: '2026-12-21', note: 'Beta access: standalone login and register pages, one-time per-user coupon redemption with admin coupon creation, bug-report and feature-request intake, and admin-only model details (public version log and error messages no longer expose the rewrite model).' },
+  { version: 'v51', date: '2026-12-28', note: 'Cleaner, simpler interface: new public home page, login-protected studio, and an account dashboard for credits, coupons, history, and feedback.' }
 ];
 // Beta coupon codes. Redemption is tracked per user and per code (maxUses).
 const COUPONS = {
@@ -2282,36 +2287,64 @@ export default {
       });
     }
 
-    // SPA UI
-    if ((request.method === 'GET' || request.method === 'HEAD') &&
-        (pathname === '/humanizer' || pathname === '/humanizer/' || pathname === '/humanizer/index.html' || pathname === '/')) {
-      if (request.method === 'HEAD') {
-        return new Response(null, { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8', ...corsHeaders } });
+    // ---- Pages ----
+    // Clear auth boundary:
+    //   landing   (public)         -> guests see the product page, logged-in users go to the studio
+    //   studio    (login required) -> guests are redirected to /login?next=/app
+    //   dashboard (login required) -> credits, coupons, history, feedback
+    //   auth      (login/register) -> dedicated pages
+    const isGetPage = request.method === 'GET' || request.method === 'HEAD';
+    const pageBase = pathname.indexOf('/humanizer') === 0 ? '/humanizer' : '';
+    const pageHeaders = { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache', ...corsHeaders };
+
+    if (isGetPage && (pathname === '/' || pathname === '/humanizer' || pathname === '/humanizer/')) {
+      const landingUser = await currentUser(env, request);
+      if (landingUser) {
+        return new Response(null, { status: 302, headers: { Location: pageBase + '/app', ...corsHeaders } });
       }
-      return new Response(HTML_CONTENT, {
-        headers: {
-          'Content-Type': 'text/html; charset=utf-8',
-          'Cache-Control': 'no-cache',
-          ...corsHeaders
-        }
-      });
+      if (request.method === 'HEAD') {
+        return new Response(null, { status: 200, headers: pageHeaders });
+      }
+      return new Response(LANDING_CONTENT, { headers: pageHeaders });
+    }
+
+    if (isGetPage && (pathname === '/app' || pathname === '/app/' ||
+        pathname === '/humanizer/app' || pathname === '/humanizer/app/' || pathname === '/humanizer/index.html')) {
+      const studioUser = await currentUser(env, request);
+      if (!studioUser) {
+        return new Response(null, { status: 302, headers: { Location: pageBase + '/login?next=' + encodeURIComponent(pageBase + '/app'), ...corsHeaders } });
+      }
+      if (request.method === 'HEAD') {
+        return new Response(null, { status: 200, headers: pageHeaders });
+      }
+      return new Response(HTML_CONTENT, { headers: pageHeaders });
+    }
+
+    if (isGetPage && (pathname === '/dashboard' || pathname === '/dashboard/' ||
+        pathname === '/humanizer/dashboard' || pathname === '/humanizer/dashboard/')) {
+      const dashUser = await currentUser(env, request);
+      if (!dashUser) {
+        return new Response(null, { status: 302, headers: { Location: pageBase + '/login?next=' + encodeURIComponent(pageBase + '/dashboard'), ...corsHeaders } });
+      }
+      if (request.method === 'HEAD') {
+        return new Response(null, { status: 200, headers: pageHeaders });
+      }
+      return new Response(DASHBOARD_CONTENT, { headers: pageHeaders });
     }
 
     // Dedicated login / register pages for beta users.
-    if ((request.method === 'GET' || request.method === 'HEAD') &&
+    if (isGetPage &&
         (pathname === '/login' || pathname === '/register' ||
          pathname === '/humanizer/login' || pathname === '/humanizer/register' ||
          pathname === '/humanizer/login/' || pathname === '/humanizer/register/')) {
-      if (request.method === 'HEAD') {
-        return new Response(null, { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8', ...corsHeaders } });
+      const authUser = await currentUser(env, request);
+      if (authUser) {
+        return new Response(null, { status: 302, headers: { Location: pageBase + '/app', ...corsHeaders } });
       }
-      return new Response(AUTH_CONTENT, {
-        headers: {
-          'Content-Type': 'text/html; charset=utf-8',
-          'Cache-Control': 'no-cache',
-          ...corsHeaders
-        }
-      });
+      if (request.method === 'HEAD') {
+        return new Response(null, { status: 200, headers: pageHeaders });
+      }
+      return new Response(AUTH_CONTENT, { headers: pageHeaders });
     }
 
     // ---- Auth: register / login / logout / me ----
@@ -2495,9 +2528,11 @@ export default {
       return jsonRes({ reports, total: idx.length }, 200, corsHeaders);
     }
 
-    // API: Analyze Heatmap
+    // API: Analyze Heatmap (login required — part of the studio boundary)
     if (request.method === 'POST' && (pathname === '/api/analyze-heatmap' || pathname === '/api/humanizer/analyze-heatmap')) {
       try {
+        const user = await currentUser(env, request);
+        if (!user) return jsonRes({ error: 'Please log in to use the studio.' }, 401, corsHeaders);
         const { text } = await request.json();
         const evaluation = analyzeSentences(text || '');
         return new Response(JSON.stringify({ evaluation }), {
@@ -2569,6 +2604,8 @@ export default {
 
     // API: Auto Loop Progress (poll)
     if (request.method === 'GET' && (pathname === '/api/progress' || pathname === '/api/humanizer/progress')) {
+      const progressUser = await currentUser(env, request);
+      if (!progressUser) return jsonRes({ error: 'Please log in to use the studio.' }, 401, corsHeaders);
       const id = url.searchParams.get('id');
       const job = id && progressJobs.get(id);
       if (!job) {

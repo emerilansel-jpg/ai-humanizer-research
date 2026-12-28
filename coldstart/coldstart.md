@@ -1,5 +1,13 @@
 # Coldstart — AI Humanizer Engine & Research
 
+## 2026-12-28 — UX redesign + clear auth boundary (landing / studio / dashboard)
+
+- **Status:** IN PROGRESS
+- **User feedback:** (1) act as UX expert — redesign whole page/UI to be cleaner, simpler, easier to understand; (2) https://jdpwriter.com/humanizer could still be used without login — where is the login/dashboard URL? Task: clarify the boundary in UX, possibly add a dashboard.
+- **Decision:** Split into explicit surfaces: `/humanizer` = public landing (no tool), `/humanizer/app` = studio (login required, server-side redirect to login), `/humanizer/dashboard` = account dashboard (credits, coupon, history, feedback, login required), `/humanizer/login|register` = auth pages. Gate `/api/analyze-heatmap` and `/api/progress` behind login as well (auto-loop/live-scan/rehumanize already gated). Same routing in engine/server.js and worker (build_worker.js).
+- **Files planned:** `engine/landing.html` (new), `engine/dashboard.html` (new), `engine/auth.html` (restyle), `engine/index.html` (studio redesign), `engine/server.js`, `build_worker.js`, `worker.js`, `engine/test.unit.js`, `coldstart/coldstart.md`.
+- **Next:** implement, rebuild worker, run gates, local E2E boundary smoke, deploy.
+
 ## 2026-12-21 — v50.1: admin password + alternative admin key
 
 - **Status:** DONE, gates PASS, committed `9156afc`, pushed, deployed. Local + live admin checks passed.

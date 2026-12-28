@@ -645,7 +645,7 @@ People are trading clicks for plain questions, so getting seen now depends on ho
     }
 
     // Public UI files never mention the model or provider.
-    for (const rel of ['engine/index.html', 'engine/auth.html']) {
+    for (const rel of ['engine/index.html', 'engine/auth.html', 'engine/landing.html', 'engine/dashboard.html']) {
       const html = fs.readFileSync(path.join(root, rel), 'utf8');
       assert(!/mimo|pesatrouter|xiaomimimo/i.test(html), `${rel} must not expose model/provider names`);
     }
@@ -738,6 +738,40 @@ People are trading clicks for plain questions, so getting seen now depends on ho
       assert(workerSrc.includes(needle), `worker must use ${needle}`);
     }
     assert(serverSrc.includes("req.url === '/login'") && serverSrc.includes("req.url === '/register'"), 'server serves auth pages');
+  });
+
+  await test('Test 25: UX auth boundary — landing, protected studio, dashboard (v51)', async () => {
+    const root = path.join(__dirname, '..');
+    const landing = fs.readFileSync(path.join(root, 'engine/landing.html'), 'utf8');
+    const dashboard = fs.readFileSync(path.join(root, 'engine/dashboard.html'), 'utf8');
+    const studio = fs.readFileSync(path.join(root, 'engine/index.html'), 'utf8');
+    const serverSrc = fs.readFileSync(path.join(root, 'engine/server.js'), 'utf8');
+    const workerSrc = fs.readFileSync(path.join(root, 'worker.js'), 'utf8');
+    const builderSrc = fs.readFileSync(path.join(root, 'build_worker.js'), 'utf8');
+
+    // Landing is public marketing only — it must not embed the studio tool.
+    assert(landing.includes('Create free account') && landing.includes('/login') && landing.includes('/register'), 'landing page links to auth');
+    assert(!landing.includes('btnAutoLoop') && !landing.includes('analyze-heatmap'), 'landing page must not contain the studio tool');
+    assert(landing.includes('/app') && landing.includes('/dashboard'), 'landing points logged-in users to studio/dashboard');
+    assert(!/mimo|pesatrouter|xiaomimimo/i.test(landing) && !/mimo|pesatrouter|xiaomimimo/i.test(dashboard), 'public pages must not expose model/provider names');
+
+    // Studio has no inline login/register modals anymore; auth lives on its own page.
+    assert(!studio.includes('id="loginModal"') && !studio.includes('id="registerModal"'), 'studio must not embed login/register modals');
+    assert(studio.includes('/dashboard') && studio.includes('id="navDashboard"'), 'studio links to the dashboard');
+    assert(studio.includes('btnAutoLoop') && studio.includes('analyze-heatmap'), 'studio keeps the tool');
+    assert(dashboard.includes('id="creditBalance"') && dashboard.includes('id="historyList"') && dashboard.includes('id="couponCode"'), 'dashboard shows credits, history and coupon redemption');
+    assert(dashboard.includes('id="fbType"') && dashboard.includes('/reports'), 'dashboard includes feedback intake');
+
+    // Server + worker gate the studio page, dashboard and analyze-heatmap behind login.
+    for (const [name, src] of [['server', serverSrc], ['worker', workerSrc], ['builder', builderSrc]]) {
+      assert(src.includes('/humanizer/app') && src.includes("'/app'"), `${name} serves the studio at /app`);
+      assert(src.includes('dashboard'), `${name} serves the dashboard`);
+      assert(src.includes('LANDING') && src.includes('DASHBOARD'), `${name} embeds landing and dashboard pages`);
+      assert(/login\?next=/.test(src), `${name} redirects guests to login with a next param`);
+      assert(src.includes('Please log in to use the studio.'), `${name} gates studio APIs behind login`);
+    }
+    assert(workerSrc.includes('LANDING_CONTENT') && workerSrc.includes('DASHBOARD_CONTENT'), 'worker embeds landing and dashboard content');
+    assert(serverSrc.includes('LANDING_HTML_PATH') && serverSrc.includes('DASHBOARD_HTML_PATH'), 'server serves landing/dashboard files');
   });
 
   console.log('\nALL DETERMINISTIC UNIT TESTS PASSED.');

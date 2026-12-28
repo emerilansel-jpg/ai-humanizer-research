@@ -1,0 +1,346 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Dashboard — Humanizer Studio</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <style>
+    :root {
+      --bg: #f7f8fa;
+      --surface: #ffffff;
+      --border: #e5e8ee;
+      --text: #0f172a;
+      --muted: #64748b;
+      --primary: #2563eb;
+      --primary-hover: #1d4ed8;
+      --primary-soft: #eef4ff;
+      --green: #067647;
+      --green-bg: #ecfdf3;
+      --red: #b42318;
+      --amber: #b54708;
+      --amber-bg: #fffaeb;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      background: var(--bg); color: var(--text); line-height: 1.5;
+      -webkit-font-smoothing: antialiased; min-height: 100vh;
+    }
+    a { color: inherit; text-decoration: none; }
+
+    .topbar { background: var(--surface); border-bottom: 1px solid var(--border); position: sticky; top: 0; z-index: 10; }
+    .topbar-inner { max-width: 1040px; margin: 0 auto; padding: 0 24px; height: 64px; display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 800; font-size: 1rem; letter-spacing: -0.01em; }
+    .brand-mark { width: 30px; height: 30px; border-radius: 9px; background: var(--primary); color: #fff; display: inline-flex; align-items: center; justify-content: center; font-size: 0.85rem; font-weight: 800; }
+    .brand span { color: var(--muted); font-weight: 600; }
+    .topnav { display: flex; align-items: center; gap: 6px; }
+    .topnav a { padding: 7px 12px; border-radius: 8px; font-size: 0.88rem; font-weight: 600; color: var(--muted); }
+    .topnav a:hover { color: var(--text); background: var(--bg); }
+    .topnav a.active { color: var(--primary); background: var(--primary-soft); }
+
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      padding: 9px 16px; border-radius: 10px; font-size: 0.88rem; font-weight: 600;
+      border: 1px solid transparent; cursor: pointer; transition: background 0.15s, border-color 0.15s;
+      text-decoration: none; white-space: nowrap;
+    }
+    .btn-primary { background: var(--primary); color: #fff; }
+    .btn-primary:hover { background: var(--primary-hover); }
+    .btn-secondary { background: var(--surface); color: var(--text); border-color: var(--border); }
+    .btn-secondary:hover { border-color: #cbd5e1; }
+    .btn-sm { padding: 7px 12px; font-size: 0.82rem; border-radius: 8px; }
+    .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+
+    .page { max-width: 1040px; margin: 0 auto; padding: 32px 24px 56px; }
+    .page-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 22px; }
+    .page-head h1 { font-size: 1.6rem; letter-spacing: -0.02em; font-weight: 800; }
+    .page-head p { color: var(--muted); font-size: 0.9rem; margin-top: 2px; overflow-wrap: anywhere; }
+    @media (max-width: 640px) {
+      .brand span { display: none; }
+      .topbar-inner { padding: 0 16px; }
+      .page { padding: 24px 16px 44px; }
+      .topnav a { padding: 7px 9px; }
+    }
+
+    .banner {
+      display: none; align-items: center; justify-content: space-between; gap: 12px;
+      background: var(--amber-bg); border: 1px solid #fde68a; color: var(--amber);
+      border-radius: 12px; padding: 12px 16px; font-size: 0.88rem; font-weight: 600; margin-bottom: 18px;
+    }
+    .banner.show { display: flex; }
+
+    .stats { display: grid; grid-template-columns: 1.2fr 1fr 1fr; gap: 14px; margin-bottom: 18px; }
+    .stat { background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 20px 22px; }
+    .stat .label { font-size: 0.78rem; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+    .stat .value { font-size: 2rem; font-weight: 800; letter-spacing: -0.02em; margin-top: 6px; line-height: 1.1; }
+    .stat .value small { font-size: 0.9rem; font-weight: 600; color: var(--muted); letter-spacing: 0; }
+    .stat .note { font-size: 0.82rem; color: var(--muted); margin-top: 6px; }
+    .stat .value.accent { color: var(--primary); }
+
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; align-items: start; }
+    .panel { background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 22px; }
+    .panel h2 { font-size: 1rem; font-weight: 700; letter-spacing: -0.01em; }
+    .panel .panel-sub { font-size: 0.84rem; color: var(--muted); margin-top: 3px; margin-bottom: 16px; }
+
+    .coupon-row { display: flex; gap: 8px; }
+    .coupon-row input {
+      flex: 1; min-width: 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px;
+      font-size: 0.9rem; color: var(--text); text-transform: uppercase; outline: none; background: var(--surface);
+    }
+    .coupon-row input:focus { border-color: var(--primary); box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12); }
+    .status { min-height: 20px; font-size: 0.83rem; margin-top: 10px; color: var(--muted); }
+    .status.ok { color: var(--green); }
+    .status.err { color: var(--red); }
+
+    .history { list-style: none; display: grid; gap: 0; max-height: 320px; overflow: auto; }
+    .history li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--border); font-size: 0.88rem; }
+    .history li:last-child { border-bottom: none; }
+    .history .meta { color: var(--muted); font-size: 0.78rem; margin-top: 2px; }
+    .history .delta { font-weight: 700; white-space: nowrap; }
+    .history .delta.plus { color: var(--green); }
+    .history .delta.minus { color: var(--red); }
+    .empty { color: var(--muted); font-size: 0.88rem; padding: 8px 0; }
+
+    select, textarea, input[type="text"] {
+      width: 100%; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px;
+      font-size: 0.9rem; color: var(--text); background: var(--surface); outline: none;
+      font-family: inherit;
+    }
+    select:focus, textarea:focus, input[type="text"]:focus { border-color: var(--primary); box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12); }
+    textarea { min-height: 96px; resize: vertical; margin-top: 8px; }
+    .field-gap { margin-top: 8px; }
+    .actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" id="brandLink" href="/">
+        <span class="brand-mark">H</span>
+        Humanizer <span>Studio</span>
+      </a>
+      <nav class="topnav">
+        <a id="navStudio" href="/app">Studio</a>
+        <a class="active" id="navDashboard" href="/dashboard">Dashboard</a>
+        <a href="#" id="logoutLink">Log out</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="page">
+    <div class="banner" id="creditBanner">
+      <span>You are out of credits. Redeem a coupon below to keep rewriting.</span>
+    </div>
+
+    <div class="page-head">
+      <div>
+        <h1>Your dashboard</h1>
+        <p id="dashboardEmail">Loading account...</p>
+      </div>
+      <a class="btn btn-primary" id="openStudio" href="/app">Open Studio →</a>
+    </div>
+
+    <section class="stats">
+      <div class="stat">
+        <div class="label">Credits</div>
+        <div class="value accent" id="creditBalance">—</div>
+        <div class="note">A full rewrite costs 10 credits.</div>
+      </div>
+      <div class="stat">
+        <div class="label">Rewrites left</div>
+        <div class="value" id="runsLeft">—</div>
+        <div class="note">Based on your current balance.</div>
+      </div>
+      <div class="stat">
+        <div class="label">Member since</div>
+        <div class="value" style="font-size:1.05rem; margin-top:12px;" id="memberSince">—</div>
+        <div class="note">Beta account</div>
+      </div>
+    </section>
+
+    <section class="grid">
+      <div class="panel">
+        <h2>Redeem a coupon</h2>
+        <p class="panel-sub">Beta testers receive coupon codes for free credits. Each code can be used once per account.</p>
+        <div class="coupon-row">
+          <input id="couponCode" type="text" placeholder="Enter coupon code" autocomplete="off" spellcheck="false">
+          <button class="btn btn-primary" id="couponBtn" type="button">Redeem</button>
+        </div>
+        <div class="status" id="couponStatus"></div>
+
+        <h2 style="margin-top:22px;">Send feedback</h2>
+        <p class="panel-sub">Found a bug or have an idea? Tell us directly.</p>
+        <select id="fbType">
+          <option value="bug">Bug report — something broke</option>
+          <option value="feature">Feature request — an idea to add</option>
+        </select>
+        <input id="fbTitle" type="text" class="field-gap" placeholder="Short title">
+        <textarea id="fbDesc" placeholder="What happened? Steps to reproduce, or describe the feature you want."></textarea>
+        <button class="btn btn-secondary" id="fbSubmit" type="button" style="margin-top:10px;">Submit feedback</button>
+        <div class="status" id="fbStatus"></div>
+      </div>
+
+      <div class="panel">
+        <h2>Credit history</h2>
+        <p class="panel-sub">Every credit added and spent on this account.</p>
+        <ul class="history" id="historyList">
+          <li class="empty">Loading history...</li>
+        </ul>
+        <div class="actions">
+          <a class="btn btn-secondary btn-sm" id="historyStudioLink" href="/app">Back to Studio</a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    (function () {
+      var path = window.location.pathname || '';
+      var inHumanizer = path.indexOf('/humanizer') === 0;
+      var BASE = inHumanizer ? '/humanizer' : '';
+      var API = inHumanizer ? '/api/humanizer' : '/api';
+      var LOGIN_URL = BASE + '/login?next=' + encodeURIComponent(BASE + '/dashboard');
+
+      // Wire prefix-aware links.
+      document.getElementById('brandLink').href = BASE || '/';
+      document.getElementById('navStudio').href = BASE + '/app';
+      document.getElementById('navDashboard').href = BASE + '/dashboard';
+      document.getElementById('openStudio').href = BASE + '/app';
+      document.getElementById('historyStudioLink').href = BASE + '/app';
+
+      function escHtml(s) {
+        return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+          return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c];
+        });
+      }
+      function reasonLabel(reason) {
+        var r = String(reason || 'topup');
+        if (r === 'register') return 'Welcome bonus';
+        if (r === 'auto-loop') return 'Full rewrite';
+        if (r.indexOf('auto-loop refund') === 0) return 'Refund — failed rewrite';
+        if (r.indexOf('coupon:') === 0) return 'Coupon ' + r.slice(7);
+        return r;
+      }
+      function fmtDate(iso) {
+        var d = new Date(iso);
+        if (isNaN(d.getTime())) return String(iso || '');
+        return d.toLocaleString(undefined, { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+      }
+
+      var runCost = 10;
+      function renderAccount(data) {
+        var user = data.user || {};
+        var credits = Number(data.credits || 0);
+        document.getElementById('dashboardEmail').textContent = 'Signed in as ' + (user.email || 'your account');
+        document.getElementById('creditBalance').innerHTML = credits + ' <small>credits</small>';
+        var left = Math.floor(credits / runCost);
+        document.getElementById('runsLeft').textContent = left + (left === 1 ? ' rewrite' : ' rewrites');
+        document.getElementById('memberSince').textContent = user.createdAt ? fmtDate(user.createdAt) : '—';
+        document.getElementById('creditBanner').className = 'banner' + (credits < runCost ? ' show' : '');
+
+        var hist = (data.history || []).slice().reverse();
+        var list = document.getElementById('historyList');
+        if (!hist.length) {
+          list.innerHTML = '<li class="empty">No credit activity yet.</li>';
+          return;
+        }
+        list.innerHTML = hist.map(function (h) {
+          var delta = Number(h.delta || 0);
+          var sign = delta >= 0 ? '+' : '';
+          return '<li><div><div>' + escHtml(reasonLabel(h.reason)) + '</div>' +
+            '<div class="meta">' + escHtml(fmtDate(h.at)) + '</div></div>' +
+            '<span class="delta ' + (delta >= 0 ? 'plus' : 'minus') + '">' + sign + delta + '</span></li>';
+        }).join('');
+      }
+
+      function authApi(pathname, opts) {
+        return fetch(API + pathname, Object.assign({ headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin' }, opts || {}))
+          .then(function (res) {
+            if (res.status === 401) {
+              window.location.href = LOGIN_URL;
+              return { ok: false, status: 401, data: { error: 'Session expired' } };
+            }
+            return res.json().catch(function () { return {}; }).then(function (data) {
+              return { ok: res.ok, status: res.status, data: data || {} };
+            });
+          });
+      }
+
+      function loadMe() {
+        return authApi('/me').then(function (r) {
+          if (r.ok) renderAccount(r.data);
+        }).catch(function () {
+          document.getElementById('dashboardEmail').textContent = 'Could not load your account. Please refresh.';
+        });
+      }
+
+      document.getElementById('couponBtn').addEventListener('click', function () {
+        var input = document.getElementById('couponCode');
+        var st = document.getElementById('couponStatus');
+        var btn = document.getElementById('couponBtn');
+        var code = input.value.trim();
+        if (!code) { st.className = 'status err'; st.textContent = 'Enter a coupon code first.'; return; }
+        btn.disabled = true;
+        st.className = 'status';
+        st.textContent = 'Redeeming...';
+        authApi('/apply-coupon', { method: 'POST', body: JSON.stringify({ code: code }) }).then(function (r) {
+          if (r.ok) {
+            st.className = 'status ok';
+            st.textContent = '+' + r.data.added + ' credits added. New balance: ' + r.data.credits + '.';
+            input.value = '';
+            loadMe();
+          } else {
+            st.className = 'status err';
+            st.textContent = (r.data && r.data.error) || 'Could not redeem this code.';
+          }
+        }).catch(function () {
+          st.className = 'status err';
+          st.textContent = 'Network error. Please try again.';
+        }).finally(function () { btn.disabled = false; });
+      });
+
+      document.getElementById('fbSubmit').addEventListener('click', function () {
+        var st = document.getElementById('fbStatus');
+        var btn = document.getElementById('fbSubmit');
+        var type = document.getElementById('fbType').value;
+        var title = document.getElementById('fbTitle').value.trim();
+        var desc = document.getElementById('fbDesc').value.trim();
+        if (title.length < 3 || desc.length < 10) {
+          st.className = 'status err';
+          st.textContent = 'Please add a short title (3+ chars) and a description (10+ chars).';
+          return;
+        }
+        btn.disabled = true;
+        st.className = 'status';
+        st.textContent = 'Sending...';
+        authApi('/reports', { method: 'POST', body: JSON.stringify({ type: type, title: title, description: desc }) }).then(function (r) {
+          if (r.ok) {
+            st.className = 'status ok';
+            st.textContent = type === 'feature' ? 'Feature request sent. Thank you!' : 'Bug report sent. Thank you!';
+            document.getElementById('fbTitle').value = '';
+            document.getElementById('fbDesc').value = '';
+          } else {
+            st.className = 'status err';
+            st.textContent = (r.data && r.data.error) || 'Could not send feedback.';
+          }
+        }).catch(function () {
+          st.className = 'status err';
+          st.textContent = 'Network error. Please try again.';
+        }).finally(function () { btn.disabled = false; });
+      });
+
+      document.getElementById('logoutLink').addEventListener('click', function (e) {
+        e.preventDefault();
+        fetch(API + '/logout', { method: 'POST', credentials: 'same-origin' }).finally(function () {
+          window.location.href = BASE + '/login';
+        });
+      });
+
+      if (new URLSearchParams(window.location.search || '').get('need') === 'credits') {
+        document.getElementById('creditBanner').className = 'banner show';
+      }
+      loadMe();
+    })();
+  </script>
+</body>
+</html>

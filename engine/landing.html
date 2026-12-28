@@ -1,0 +1,294 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Humanizer Studio — Make AI writing sound human</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Paste your draft, rewrite it in one click, and see which sentences still read as AI. Free beta account includes 50 credits.">
+  <style>
+    :root {
+      --bg: #f7f8fa;
+      --surface: #ffffff;
+      --border: #e5e8ee;
+      --text: #0f172a;
+      --muted: #64748b;
+      --primary: #2563eb;
+      --primary-hover: #1d4ed8;
+      --primary-soft: #eef4ff;
+      --green: #067647;
+      --green-bg: #ecfdf3;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html { scroll-behavior: smooth; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.55;
+      -webkit-font-smoothing: antialiased;
+    }
+    a { color: inherit; text-decoration: none; }
+    .wrap { max-width: 1080px; margin: 0 auto; padding: 0 24px; }
+
+    /* Buttons */
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center;
+      gap: 6px; padding: 9px 16px; border-radius: 10px;
+      font-size: 0.9rem; font-weight: 600; border: 1px solid transparent;
+      cursor: pointer; transition: background 0.15s, border-color 0.15s, color 0.15s;
+      white-space: nowrap;
+    }
+    .btn-lg { padding: 13px 22px; font-size: 0.98rem; border-radius: 12px; }
+    .btn-primary { background: var(--primary); color: #fff; }
+    .btn-primary:hover { background: var(--primary-hover); }
+    .btn-secondary { background: var(--surface); color: var(--text); border-color: var(--border); }
+    .btn-secondary:hover { border-color: #cbd5e1; background: #fbfcfe; }
+    .btn-ghost { background: transparent; color: var(--muted); }
+    .btn-ghost:hover { color: var(--text); }
+
+    /* Nav */
+    .nav {
+      position: sticky; top: 0; z-index: 20;
+      background: rgba(247, 248, 250, 0.88);
+      backdrop-filter: blur(10px);
+      border-bottom: 1px solid var(--border);
+    }
+    .nav-inner { display: flex; align-items: center; justify-content: space-between; gap: 16px; height: 64px; }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 800; font-size: 1rem; letter-spacing: -0.01em; }
+    .brand-mark {
+      width: 30px; height: 30px; border-radius: 9px;
+      background: var(--primary); color: #fff;
+      display: inline-flex; align-items: center; justify-content: center;
+      font-size: 0.85rem; font-weight: 800;
+    }
+    .brand span { color: var(--muted); font-weight: 600; }
+    .nav-links { display: flex; gap: 26px; font-size: 0.9rem; color: var(--muted); }
+    .nav-links a:hover { color: var(--text); }
+    .nav-actions { display: flex; align-items: center; gap: 8px; }
+    @media (max-width: 760px) {
+      .nav-links { display: none; }
+      .nav-actions .btn-ghost { display: none; }
+    }
+
+    /* Hero */
+    .hero { padding: 88px 0 64px; text-align: center; }
+    .eyebrow {
+      display: inline-block; font-size: 0.78rem; font-weight: 700;
+      color: var(--primary); background: var(--primary-soft);
+      padding: 5px 12px; border-radius: 999px; margin-bottom: 18px;
+      letter-spacing: 0.01em;
+    }
+    .hero h1 {
+      font-size: clamp(2.2rem, 5vw, 3.4rem);
+      line-height: 1.08; letter-spacing: -0.03em; font-weight: 800;
+      max-width: 780px; margin: 0 auto;
+    }
+    .hero .sub {
+      max-width: 600px; margin: 20px auto 0;
+      color: var(--muted); font-size: 1.08rem;
+    }
+    .hero-cta { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; margin-top: 30px; }
+    .fineprint { margin-top: 16px; font-size: 0.85rem; color: var(--muted); }
+    .fineprint strong { color: var(--text); }
+
+    /* Sections */
+    .section { padding: 56px 0; }
+    .section.alt { background: var(--surface); border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
+    .section h2 {
+      font-size: clamp(1.4rem, 3vw, 1.9rem);
+      letter-spacing: -0.02em; font-weight: 800; text-align: center; margin-bottom: 34px;
+    }
+
+    /* Steps */
+    .steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+    .step {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 16px; padding: 24px;
+    }
+    .step-num {
+      display: inline-flex; align-items: center; justify-content: center;
+      width: 30px; height: 30px; border-radius: 50%;
+      background: var(--primary-soft); color: var(--primary);
+      font-weight: 800; font-size: 0.85rem; margin-bottom: 14px;
+    }
+    .step h3 { font-size: 1.02rem; font-weight: 700; margin-bottom: 6px; letter-spacing: -0.01em; }
+    .step p { color: var(--muted); font-size: 0.92rem; }
+
+    /* Features */
+    .features { display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px; }
+    .feature {
+      background: var(--bg); border: 1px solid var(--border);
+      border-radius: 16px; padding: 24px;
+    }
+    .feature h3 { font-size: 1rem; font-weight: 700; margin-bottom: 6px; letter-spacing: -0.01em; }
+    .feature p { color: var(--muted); font-size: 0.92rem; }
+
+    /* Boundary callout */
+    .boundary {
+      display: flex; align-items: center; justify-content: space-between; gap: 28px;
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 20px; padding: 32px;
+    }
+    .boundary h2 { text-align: left; margin-bottom: 10px; font-size: clamp(1.3rem, 2.6vw, 1.7rem); }
+    .boundary p { color: var(--muted); max-width: 560px; font-size: 0.95rem; }
+    .boundary .eyebrow { margin-bottom: 12px; }
+    .boundary-actions { display: flex; flex-direction: column; gap: 10px; min-width: 210px; }
+    @media (max-width: 760px) {
+      .steps, .features { grid-template-columns: 1fr; }
+      .boundary { flex-direction: column; align-items: flex-start; padding: 24px; }
+      .boundary-actions { width: 100%; min-width: 0; }
+      .boundary-actions .btn { width: 100%; }
+    }
+
+    /* Footer */
+    .footer { border-top: 1px solid var(--border); padding: 26px 0; color: var(--muted); font-size: 0.84rem; }
+    .footer-inner { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; }
+    .footer a { margin-left: 18px; }
+    .footer a:hover { color: var(--text); }
+  </style>
+</head>
+<body>
+  <header class="nav">
+    <div class="wrap nav-inner">
+      <a class="brand" href="#" id="brandLink">
+        <span class="brand-mark">H</span>
+        Humanizer <span>Studio</span>
+      </a>
+      <nav class="nav-links">
+        <a href="#how">How it works</a>
+        <a href="#features">Features</a>
+        <a href="#access">Access</a>
+      </nav>
+      <div class="nav-actions">
+        <a class="btn btn-ghost" id="navLogin" href="/login">Log in</a>
+        <a class="btn btn-primary" id="navRegister" href="/register">Create free account</a>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="wrap">
+        <span class="eyebrow">Beta · Free account</span>
+        <h1>Make AI writing sound human.</h1>
+        <p class="sub">Paste your draft, rewrite it in one click, and see exactly which sentences still read as AI. Built for essays, articles, and reports.</p>
+        <div class="hero-cta">
+          <a class="btn btn-primary btn-lg" id="heroRegister" href="/register">Create free account</a>
+          <a class="btn btn-secondary btn-lg" id="heroLogin" href="/login">I already have an account</a>
+        </div>
+        <p class="fineprint">Includes <strong>50 free credits</strong> — enough for 5 full rewrites. No card required.</p>
+      </div>
+    </section>
+
+    <section class="section" id="how">
+      <div class="wrap">
+        <h2>Three steps. No learning curve.</h2>
+        <div class="steps">
+          <div class="step">
+            <span class="step-num">1</span>
+            <h3>Paste your text</h3>
+            <p>Drop in an essay, article, or report. Headings, lists, paragraphs, and numbers stay in place.</p>
+          </div>
+          <div class="step">
+            <span class="step-num">2</span>
+            <h3>Rewrite and check</h3>
+            <p>One click rewrites the text and highlights sentences that still look AI-generated.</p>
+          </div>
+          <div class="step">
+            <span class="step-num">3</span>
+            <h3>Copy the result</h3>
+            <p>Review the clean version, fix any sentence you like, and copy it back to your document.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section alt" id="features">
+      <div class="wrap">
+        <h2>What you get inside the studio</h2>
+        <div class="features">
+          <div class="feature">
+            <h3>Your formatting stays intact</h3>
+            <p>Paragraphs, headings, lists, and every number from the original are preserved — nothing is silently dropped.</p>
+          </div>
+          <div class="feature">
+            <h3>See what still reads as AI</h3>
+            <p>A clear AI likelihood score plus sentence-level highlights, so you know what to fix instead of guessing.</p>
+          </div>
+          <div class="feature">
+            <h3>Fix one sentence at a time</h3>
+            <p>Click any highlighted sentence to rewrite just that line, without touching the rest of your document.</p>
+          </div>
+          <div class="feature">
+            <h3>Credits you can track</h3>
+            <p>One full rewrite costs 10 credits. Check your balance and history, and redeem beta coupons on your dashboard.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="access">
+      <div class="wrap">
+        <div class="boundary">
+          <div>
+            <span class="eyebrow">Clear boundary</span>
+            <h2>The studio is for registered users.</h2>
+            <p>This page is open to everyone. The workspace — scanning, rewriting, and your account history — opens after you log in. Creating an account takes about ten seconds and costs nothing.</p>
+          </div>
+          <div class="boundary-actions">
+            <a class="btn btn-primary btn-lg" id="ctaRegister" href="/register">Create free account</a>
+            <a class="btn btn-secondary btn-lg" id="ctaLogin" href="/login">Log in</a>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="wrap footer-inner">
+      <span>© JDP Writer · Humanizer Studio</span>
+      <div>
+        <a id="footLogin" href="/login">Log in</a>
+        <a id="footRegister" href="/register">Create account</a>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    (function () {
+      var path = window.location.pathname || '';
+      var inHumanizer = path.indexOf('/humanizer') === 0;
+      var BASE = inHumanizer ? '/humanizer' : '';
+      var API = inHumanizer ? '/api/humanizer' : '/api';
+
+      var ids = {
+        navLogin: BASE + '/login', navRegister: BASE + '/register',
+        heroLogin: BASE + '/login', heroRegister: BASE + '/register',
+        ctaLogin: BASE + '/login', ctaRegister: BASE + '/register',
+        footLogin: BASE + '/login', footRegister: BASE + '/register'
+      };
+      Object.keys(ids).forEach(function (id) {
+        var el = document.getElementById(id);
+        if (el) el.href = ids[id];
+      });
+
+      // If a session already exists, point the main CTAs at the workspace.
+      fetch(API + '/me').then(function (r) { return r.ok ? r.json() : null; }).then(function (d) {
+        if (!d || !d.user) return;
+        var reg = document.getElementById('navRegister');
+        var heroReg = document.getElementById('heroRegister');
+        var ctaReg = document.getElementById('ctaRegister');
+        var login = document.getElementById('navLogin');
+        var heroLogin = document.getElementById('heroLogin');
+        var ctaLogin = document.getElementById('ctaLogin');
+        if (reg) { reg.textContent = 'Open Studio'; reg.href = BASE + '/app'; }
+        if (heroReg) { heroReg.textContent = 'Open Studio'; heroReg.href = BASE + '/app'; }
+        if (ctaReg) { ctaReg.textContent = 'Open Studio'; ctaReg.href = BASE + '/app'; }
+        if (login) { login.textContent = 'Dashboard'; login.href = BASE + '/dashboard'; }
+        if (heroLogin) { heroLogin.textContent = 'Go to dashboard'; heroLogin.href = BASE + '/dashboard'; }
+        if (ctaLogin) { ctaLogin.textContent = 'Dashboard'; ctaLogin.href = BASE + '/dashboard'; }
+      }).catch(function () {});
+    })();
+  </script>
+</body>
+</html>

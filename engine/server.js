@@ -35,6 +35,8 @@ const {
 const PORT = 3000;
 const HTML_PATH = path.join(__dirname, 'index.html');
 const AUTH_HTML_PATH = path.join(__dirname, 'auth.html');
+const LANDING_HTML_PATH = path.join(__dirname, 'landing.html');
+const DASHBOARD_HTML_PATH = path.join(__dirname, 'dashboard.html');
 
 // Local dev uses the JSON-file store; swap in a KV namespace for Workers parity.
 const store = createStore(null);
@@ -93,30 +95,58 @@ const server = http.createServer(async (req, res) => {
     return res.end();
   }
 
-  if ((req.method === 'GET' || req.method === 'HEAD') && (req.url === '/' || req.url === '/humanizer' || req.url === '/humanizer/')) {
+  // ---- Pages ----
+  // Clear auth boundary:
+  //   landing  (public)          -> guests see the product page, logged-in users go to the studio
+  //   studio   (login required)  -> guests are redirected to /login?next=/app
+  //   dashboard(login required)  -> credits, coupons, history, feedback
+  //   auth     (login/register)  -> dedicated pages
+  function serveHtmlFile(res, req, filePath, label) {
     try {
-      const htmlContent = fs.readFileSync(HTML_PATH, 'utf8');
+      const htmlContent = fs.readFileSync(filePath, 'utf8');
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       if (req.method === 'HEAD') return res.end();
       return res.end(htmlContent);
     } catch (err) {
       res.writeHead(500, { 'Content-Type': 'text/plain' });
-      return res.end('Error loading index.html: ' + err.message);
+      return res.end('Error loading ' + label + ': ' + err.message);
     }
   }
+  function redirectTo(res, location) {
+    res.writeHead(302, { Location: location });
+    return res.end();
+  }
 
-  // Dedicated login / register pages for beta users.
-  if ((req.method === 'GET' || req.method === 'HEAD') &&
-      (req.url === '/login' || req.url === '/register' || req.url === '/humanizer/login' || req.url === '/humanizer/register' ||
-       req.url === '/humanizer/login/' || req.url === '/humanizer/register/')) {
-    try {
-      const authHtml = fs.readFileSync(AUTH_HTML_PATH, 'utf8');
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-      if (req.method === 'HEAD') return res.end();
-      return res.end(authHtml);
-    } catch (err) {
-      res.writeHead(500, { 'Content-Type': 'text/plain' });
-      return res.end('Error loading auth page: ' + err.message);
+  if (req.method === 'GET' || req.method === 'HEAD') {
+    const reqPath = String(req.url || '/').split('?')[0];
+    const isGetPage = req.method === 'GET' || req.method === 'HEAD';
+    const pageBase = (reqPath === '/humanizer' || reqPath.indexOf('/humanizer/') === 0) ? '/humanizer' : '';
+    const user = isGetPage ? await currentUser(store, cookieOf(req), authOf(req)) : null;
+
+    // Landing page (public). Logged-in visitors go straight to the studio.
+    if (reqPath === '/' || reqPath === '/humanizer' || reqPath === '/humanizer/') {
+      if (user) return redirectTo(res, pageBase + '/app');
+      return serveHtmlFile(res, req, LANDING_HTML_PATH, 'landing.html');
+    }
+
+    // Studio (login required).
+    if (reqPath === '/app' || reqPath === '/app/' || reqPath === '/humanizer/app' || reqPath === '/humanizer/app/' || reqPath === '/humanizer/index.html') {
+      if (!user) return redirectTo(res, pageBase + '/login?next=' + encodeURIComponent(pageBase + '/app'));
+      return serveHtmlFile(res, req, HTML_PATH, 'index.html');
+    }
+
+    // Dashboard (login required).
+    if (reqPath === '/dashboard' || reqPath === '/dashboard/' || reqPath === '/humanizer/dashboard' || reqPath === '/humanizer/dashboard/') {
+      if (!user) return redirectTo(res, pageBase + '/login?next=' + encodeURIComponent(pageBase + '/dashboard'));
+      return serveHtmlFile(res, req, DASHBOARD_HTML_PATH, 'dashboard.html');
+    }
+
+    // Dedicated login / register pages for beta users.
+    if (req.url === '/login' || req.url === '/register' || reqPath === '/login' || reqPath === '/register' ||
+        reqPath === '/humanizer/login' || reqPath === '/humanizer/register' ||
+        reqPath === '/humanizer/login/' || reqPath === '/humanizer/register/') {
+      if (user) return redirectTo(res, pageBase + '/app');
+      return serveHtmlFile(res, req, AUTH_HTML_PATH, 'auth.html');
     }
   }
 
@@ -308,6 +338,8 @@ const server = http.createServer(async (req, res) => {
 
   if (req.method === 'POST' && (req.url === '/api/analyze-heatmap' || req.url === '/api/humanizer/analyze-heatmap')) {
     try {
+      const user = await currentUser(store, cookieOf(req), authOf(req));
+      if (!user) return json(res, 401, { error: 'Please log in to use the studio.' });
       const { text } = JSON.parse((await readBody(req)) || '{}');
       const evaluation = analyzeSentences(text || '');
       return json(res, 200, { evaluation });
@@ -370,6 +402,8 @@ const server = http.createServer(async (req, res) => {
 
   // Progress poll endpoint for the auto-loop (long docs take minutes).
   if (req.method === 'GET' && (req.url.startsWith('/api/progress') || req.url.startsWith('/api/humanizer/progress'))) {
+    const user = await currentUser(store, cookieOf(req), authOf(req));
+    if (!user) return json(res, 401, { error: 'Please log in to use the studio.' });
     const id = new URL(req.url, 'http://localhost').searchParams.get('id');
     const job = id && progressJobs.get(id);
     if (!job) return json(res, 404, { error: 'unknown job' });
