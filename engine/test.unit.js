@@ -772,6 +772,13 @@ People are trading clicks for plain questions, so getting seen now depends on ho
     }
     assert(workerSrc.includes('LANDING_CONTENT') && workerSrc.includes('DASHBOARD_CONTENT'), 'worker embeds landing and dashboard content');
     assert(serverSrc.includes('LANDING_HTML_PATH') && serverSrc.includes('DASHBOARD_HTML_PATH'), 'server serves landing/dashboard files');
+
+    // Dark mode default with light toggle persisted per browser (v52).
+    for (const [name, src] of [['landing', landing], ['auth', fs.readFileSync(path.join(root, 'engine/auth.html'), 'utf8')], ['studio', studio], ['dashboard', dashboard]]) {
+      assert(src.includes("localStorage.getItem('humanizer_theme')") && src.includes("localStorage.setItem('humanizer_theme'"), `${name} persists the theme choice`);
+      assert(src.includes("id=\"themeToggle\"") && src.includes('data-theme'), `${name} has a dark/light toggle`);
+      assert(src.includes('color-scheme: dark') && src.includes(':root[data-theme="light"]'), `${name} defaults to dark and supports light`);
+    }
   });
 
   console.log('\nALL DETERMINISTIC UNIT TESTS PASSED.');

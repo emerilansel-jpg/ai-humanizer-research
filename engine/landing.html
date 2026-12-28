@@ -5,18 +5,47 @@
   <title>Humanizer Studio — Make AI writing sound human</title>
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="Paste your draft, rewrite it in one click, and see which sentences still read as AI. Free beta account includes 50 credits.">
+  <script>
+    (function () {
+      try {
+        if (localStorage.getItem('humanizer_theme') === 'light') document.documentElement.setAttribute('data-theme', 'light');
+      } catch (e) {}
+    })();
+  </script>
   <style>
     :root {
+      --bg: #0b1120;
+      --surface: #111a2e;
+      --surface-hover: #172238;
+      --border: #243044;
+      --border-strong: #33425a;
+      --text: #e6edf8;
+      --muted: #94a3b8;
+      --primary: #60a5fa;
+      --primary-hover: #93c5fd;
+      --primary-soft: rgba(59, 130, 246, 0.16);
+      --on-primary: #0b1120;
+      --green: #34d399;
+      --green-bg: rgba(16, 185, 129, 0.14);
+      --nav-bg: rgba(11, 17, 32, 0.86);
+      color-scheme: dark;
+    }
+    :root[data-theme="light"] {
       --bg: #f7f8fa;
       --surface: #ffffff;
+      --surface-hover: #fbfcfe;
       --border: #e5e8ee;
+      --border-strong: #cbd5e1;
       --text: #0f172a;
       --muted: #64748b;
       --primary: #2563eb;
       --primary-hover: #1d4ed8;
       --primary-soft: #eef4ff;
+      --on-primary: #ffffff;
       --green: #067647;
       --green-bg: #ecfdf3;
+      --nav-bg: rgba(247, 248, 250, 0.88);
+      color-scheme: light;
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     html { scroll-behavior: smooth; }
@@ -39,17 +68,18 @@
       white-space: nowrap;
     }
     .btn-lg { padding: 13px 22px; font-size: 0.98rem; border-radius: 12px; }
-    .btn-primary { background: var(--primary); color: #fff; }
+    .btn-primary { background: var(--primary); color: var(--on-primary); }
     .btn-primary:hover { background: var(--primary-hover); }
     .btn-secondary { background: var(--surface); color: var(--text); border-color: var(--border); }
-    .btn-secondary:hover { border-color: #cbd5e1; background: #fbfcfe; }
+    .btn-secondary:hover { border-color: var(--border-strong); background: var(--surface-hover); }
+    .theme-btn { padding: 8px 10px; font-size: 0.95rem; line-height: 1; }
     .btn-ghost { background: transparent; color: var(--muted); }
     .btn-ghost:hover { color: var(--text); }
 
     /* Nav */
     .nav {
       position: sticky; top: 0; z-index: 20;
-      background: rgba(247, 248, 250, 0.88);
+      background: var(--nav-bg);
       backdrop-filter: blur(10px);
       border-bottom: 1px solid var(--border);
     }
@@ -57,7 +87,7 @@
     .brand { display: flex; align-items: center; gap: 10px; font-weight: 800; font-size: 1rem; letter-spacing: -0.01em; }
     .brand-mark {
       width: 30px; height: 30px; border-radius: 9px;
-      background: var(--primary); color: #fff;
+      background: var(--primary); color: var(--on-primary);
       display: inline-flex; align-items: center; justify-content: center;
       font-size: 0.85rem; font-weight: 800;
     }
@@ -67,7 +97,7 @@
     .nav-actions { display: flex; align-items: center; gap: 8px; }
     @media (max-width: 760px) {
       .nav-links { display: none; }
-      .nav-actions .btn-ghost { display: none; }
+      .nav-actions .btn-ghost:not(.theme-btn) { display: none; }
     }
 
     /* Hero */
@@ -160,6 +190,7 @@
         <a href="#access">Access</a>
       </nav>
       <div class="nav-actions">
+        <button type="button" class="btn btn-ghost theme-btn" id="themeToggle" title="Switch theme" aria-label="Switch to light mode">☀</button>
         <a class="btn btn-ghost" id="navLogin" href="/login">Log in</a>
         <a class="btn btn-primary" id="navRegister" href="/register">Create free account</a>
       </div>
@@ -256,6 +287,26 @@
 
   <script>
     (function () {
+      // Theme toggle (dark default, light optional, saved per browser).
+      var rootEl = document.documentElement;
+      var themeBtn = document.getElementById('themeToggle');
+      function syncThemeBtn() {
+        if (!themeBtn) return;
+        var isLight = rootEl.getAttribute('data-theme') === 'light';
+        themeBtn.textContent = isLight ? '☾' : '☀';
+        themeBtn.setAttribute('aria-label', isLight ? 'Switch to dark mode' : 'Switch to light mode');
+      }
+      if (themeBtn) {
+        themeBtn.addEventListener('click', function () {
+          var isLight = rootEl.getAttribute('data-theme') === 'light';
+          if (isLight) rootEl.removeAttribute('data-theme');
+          else rootEl.setAttribute('data-theme', 'light');
+          try { localStorage.setItem('humanizer_theme', isLight ? 'dark' : 'light'); } catch (e) {}
+          syncThemeBtn();
+        });
+      }
+      syncThemeBtn();
+
       var path = window.location.pathname || '';
       var inHumanizer = path.indexOf('/humanizer') === 0;
       var BASE = inHumanizer ? '/humanizer' : '';

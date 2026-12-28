@@ -4,22 +4,67 @@
   <meta charset="utf-8">
   <title>Studio — Humanizer Studio</title>
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <script>
+    (function () {
+      try {
+        if (localStorage.getItem('humanizer_theme') === 'light') document.documentElement.setAttribute('data-theme', 'light');
+      } catch (e) {}
+    })();
+  </script>
   <style>
     :root {
+      --bg: #0b1120;
+      --surface: #111a2e;
+      --surface-hover: #172238;
+      --input-bg: #0b1120;
+      --border: #243044;
+      --border-strong: #33425a;
+      --primary-border: rgba(96, 165, 250, 0.3);
+      --text: #e6edf8;
+      --muted: #94a3b8;
+      --primary: #60a5fa;
+      --primary-hover: #93c5fd;
+      --primary-soft: rgba(59, 130, 246, 0.16);
+      --on-primary: #0b1120;
+      --green: #34d399;
+      --green-bg: rgba(16, 185, 129, 0.14);
+      --amber: #fbbf24;
+      --amber-bg: rgba(245, 158, 11, 0.12);
+      --amber-border: rgba(245, 158, 11, 0.35);
+      --red: #f87171;
+      --red-bg: rgba(239, 68, 68, 0.13);
+      --focus-ring: rgba(59, 130, 246, 0.28);
+      --tab-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
+      --modal-overlay: rgba(2, 6, 23, 0.7);
+      --modal-shadow: 0 20px 60px rgba(0, 0, 0, 0.55);
+      color-scheme: dark;
+    }
+    :root[data-theme="light"] {
       --bg: #f7f8fa;
       --surface: #ffffff;
+      --surface-hover: #fbfcfe;
+      --input-bg: #ffffff;
       --border: #e5e8ee;
+      --border-strong: #cbd5e1;
+      --primary-border: #dbe6ff;
       --text: #0f172a;
       --muted: #64748b;
       --primary: #2563eb;
       --primary-hover: #1d4ed8;
       --primary-soft: #eef4ff;
+      --on-primary: #ffffff;
       --green: #067647;
       --green-bg: #ecfdf3;
       --amber: #b54708;
       --amber-bg: #fffaeb;
+      --amber-border: #fde68a;
       --red: #b42318;
       --red-bg: #fef3f2;
+      --focus-ring: rgba(37, 99, 235, 0.12);
+      --tab-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+      --modal-overlay: rgba(15, 23, 42, 0.45);
+      --modal-shadow: 0 20px 60px rgba(15, 23, 42, 0.2);
+      color-scheme: light;
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
@@ -34,7 +79,7 @@
     .topbar-inner { max-width: 1180px; margin: 0 auto; padding: 0 24px; min-height: 62px; display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; }
     .topbar-left { display: flex; align-items: center; gap: 20px; }
     .brand { display: flex; align-items: center; gap: 10px; font-weight: 800; font-size: 0.98rem; letter-spacing: -0.01em; }
-    .brand-mark { width: 30px; height: 30px; border-radius: 9px; background: var(--primary); color: #fff; display: inline-flex; align-items: center; justify-content: center; font-size: 0.85rem; font-weight: 800; }
+    .brand-mark { width: 30px; height: 30px; border-radius: 9px; background: var(--primary); color: var(--on-primary); display: inline-flex; align-items: center; justify-content: center; font-size: 0.85rem; font-weight: 800; }
     .brand span { color: var(--muted); font-weight: 600; }
     .topnav { display: flex; align-items: center; gap: 4px; }
     .topnav a { padding: 7px 12px; border-radius: 8px; font-size: 0.87rem; font-weight: 600; color: var(--muted); }
@@ -44,10 +89,10 @@
     .account-email { font-size: 0.8rem; color: var(--muted); max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .credit-pill {
       font-size: 0.78rem; font-weight: 700; color: var(--primary);
-      background: var(--primary-soft); border: 1px solid #dbe6ff;
+      background: var(--primary-soft); border: 1px solid var(--primary-border);
       padding: 5px 11px; border-radius: 999px; white-space: nowrap;
     }
-    .credit-pill:hover { background: #e3edff; }
+    .credit-pill:hover { filter: brightness(1.12); }
 
     /* Buttons */
     .btn {
@@ -56,13 +101,14 @@
       border: 1px solid transparent; cursor: pointer; transition: background 0.15s, border-color 0.15s, color 0.15s;
       white-space: nowrap; font-family: inherit;
     }
-    .btn-primary { background: var(--primary); color: #fff; }
+    .btn-primary { background: var(--primary); color: var(--on-primary); }
     .btn-primary:hover { background: var(--primary-hover); }
     .btn-secondary { background: var(--surface); color: var(--text); border-color: var(--border); }
-    .btn-secondary:hover { border-color: #cbd5e1; background: #fbfcfe; }
+    .btn-secondary:hover { border-color: var(--border-strong); background: var(--surface-hover); }
     .btn-ghost { background: transparent; color: var(--muted); }
-    .btn-ghost:hover { color: var(--text); background: var(--bg); }
+    .btn-ghost:hover { color: var(--text); background: var(--surface-hover); }
     .btn-sm { padding: 6px 11px; font-size: 0.8rem; border-radius: 8px; }
+    .theme-btn { padding: 6px 9px; font-size: 0.9rem; line-height: 1; }
     .btn:disabled { opacity: 0.5; cursor: not-allowed; }
 
     /* Page layout */
@@ -119,36 +165,36 @@
     .word-badge { font-size: 0.74rem; background: var(--bg); color: var(--muted); border: 1px solid var(--border); padding: 2px 8px; border-radius: 999px; font-weight: 600; }
     .top-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 
-    textarea { width: 100%; height: 340px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; color: var(--text); padding: 14px; font-size: 0.95rem; resize: vertical; outline: none; line-height: 1.65; white-space: pre-wrap; font-family: inherit; }
-    textarea:focus { border-color: var(--primary); box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.1); }
-    textarea::placeholder { color: #94a3b8; }
-    .output-box { width: 100%; height: 340px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; color: var(--text); padding: 14px; font-size: 0.95rem; overflow-y: auto; line-height: 1.7; white-space: pre-wrap; }
+    textarea { width: 100%; height: 340px; background: var(--input-bg); border: 1px solid var(--border); border-radius: 12px; color: var(--text); padding: 14px; font-size: 0.95rem; resize: vertical; outline: none; line-height: 1.65; white-space: pre-wrap; font-family: inherit; }
+    textarea:focus { border-color: var(--primary); box-shadow: 0 0 0 3px var(--focus-ring); }
+    textarea::placeholder { color: var(--muted); }
+    .output-box { width: 100%; height: 340px; background: var(--input-bg); border: 1px solid var(--border); border-radius: 12px; color: var(--text); padding: 14px; font-size: 0.95rem; overflow-y: auto; line-height: 1.7; white-space: pre-wrap; }
 
     .view-tabs { display: flex; gap: 3px; background: var(--bg); padding: 3px; border-radius: 9px; border: 1px solid var(--border); }
     .tab-btn { background: none; border: none; color: var(--muted); padding: 5px 11px; font-size: 0.78rem; font-weight: 600; cursor: pointer; border-radius: 6px; font-family: inherit; }
-    .tab-btn.active { background: var(--surface); color: var(--text); box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08); }
+    .tab-btn.active { background: var(--surface); color: var(--text); box-shadow: var(--tab-shadow); }
 
     .controls-bar { display: flex; gap: 10px; align-items: flex-end; margin-top: 14px; flex-wrap: wrap; }
     .field { display: flex; flex-direction: column; gap: 4px; min-width: 180px; flex: 1; }
     .field label { font-size: 0.76rem; font-weight: 600; color: var(--muted); }
-    select { width: 100%; padding: 9px 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface); color: var(--text); font-size: 0.86rem; outline: none; font-family: inherit; }
+    select { width: 100%; padding: 9px 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--input-bg); color: var(--text); font-size: 0.86rem; outline: none; font-family: inherit; }
     select:focus { border-color: var(--primary); }
     .cost-hint { font-size: 0.8rem; color: var(--muted); margin-top: 10px; }
     .cost-hint b { color: var(--text); }
 
     /* Heatmap */
     .heatmap-p { margin-bottom: 14px; line-height: 1.75; }
-    .heatmap-h3 { font-size: 1.05rem; font-weight: 700; color: var(--primary); margin-top: 14px; margin-bottom: 8px; border-bottom: 1px solid #dbe6ff; padding-bottom: 4px; }
+    .heatmap-h3 { font-size: 1.05rem; font-weight: 700; color: var(--primary); margin-top: 14px; margin-bottom: 8px; border-bottom: 1px solid var(--primary-border); padding-bottom: 4px; }
     .sent-span { border-radius: 4px; padding: 2px 4px; margin: 0 1px; cursor: pointer; transition: filter 0.15s; }
-    .sent-span:hover { filter: brightness(0.95); text-decoration: underline; }
+    .sent-span:hover { filter: brightness(1.12); text-decoration: underline; }
     .sent-human { background: var(--green-bg); border-bottom: 2px solid var(--green); }
     .sent-mixed { background: var(--amber-bg); border-bottom: 2px solid #f59e0b; }
     .sent-ai { background: var(--red-bg); border-bottom: 2px solid var(--red); }
     .legend-bar { display: flex; gap: 14px; font-size: 0.76rem; margin-top: 10px; align-items: center; color: var(--muted); flex-wrap: wrap; }
-    .warn { margin-top: 8px; padding: 9px 12px; border: 1px solid #fde68a; background: var(--amber-bg); color: var(--amber); border-radius: 10px; font-size: 0.8rem; font-weight: 600; }
+    .warn { margin-top: 8px; padding: 9px 12px; border: 1px solid var(--amber-border); background: var(--amber-bg); color: var(--amber); border-radius: 10px; font-size: 0.8rem; font-weight: 600; }
 
     /* Sentence fixer */
-    .fixer-box { background: var(--primary-soft); border: 1px solid #dbe6ff; border-radius: 12px; padding: 12px; margin-top: 12px; display: none; }
+    .fixer-box { background: var(--primary-soft); border: 1px solid var(--primary-border); border-radius: 12px; padding: 12px; margin-top: 12px; display: none; }
     .fixer-box.active { display: block; }
     .fixer-top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; }
     .fixer-top b { font-size: 0.8rem; color: var(--primary); }
@@ -156,10 +202,10 @@
     .fixer-text { font-size: 0.84rem; color: var(--text); margin-bottom: 8px; font-style: italic; overflow-wrap: anywhere; }
 
     /* Modals */
-    .modal-overlay { position: fixed; inset: 0; background: rgba(15, 23, 42, 0.45); display: flex; align-items: center; justify-content: center; z-index: 1000; padding: 20px; }
-    .modal-card { background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 20px; width: 100%; max-width: 440px; box-shadow: 0 20px 60px rgba(15, 23, 42, 0.2); }
+    .modal-overlay { position: fixed; inset: 0; background: var(--modal-overlay); display: flex; align-items: center; justify-content: center; z-index: 1000; padding: 20px; }
+    .modal-card { background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 20px; width: 100%; max-width: 440px; box-shadow: var(--modal-shadow); }
     .modal-card.wide { max-width: 780px; max-height: 88vh; overflow: auto; }
-    .modal-input { width: 100%; margin-bottom: 9px; padding: 9px 11px; background: var(--surface); border: 1px solid var(--border); border-radius: 9px; color: var(--text); font-size: 0.88rem; font-family: inherit; outline: none; }
+    .modal-input { width: 100%; margin-bottom: 9px; padding: 9px 11px; background: var(--input-bg); border: 1px solid var(--border); border-radius: 9px; color: var(--text); font-size: 0.88rem; font-family: inherit; outline: none; }
     .modal-input:focus { border-color: var(--primary); }
     #versionList .vrow { padding: 9px 0; border-bottom: 1px solid var(--border); }
     #versionList .vrow:last-child { border-bottom: none; }
@@ -205,6 +251,7 @@
       <div class="account-bar" id="accountBar">
         <span id="accountEmail" class="account-email"></span>
         <a id="creditPill" class="credit-pill" href="/dashboard" title="View credits and coupons on your dashboard">0 credits</a>
+        <button type="button" class="btn btn-ghost btn-sm theme-btn" id="themeToggle" title="Switch theme" aria-label="Switch to light mode">☀</button>
         <button type="button" class="btn btn-ghost btn-sm" onclick="openModal('bugModal')">Feedback</button>
         <button type="button" class="btn btn-ghost btn-sm" onclick="openModal('versionModal')">Versions</button>
         <button type="button" class="btn btn-ghost btn-sm" onclick="openModal('adminModal')">Admin</button>
@@ -405,6 +452,28 @@
   </main>
 
   <script>
+    // Theme toggle (dark default, light optional, saved per browser).
+    (function () {
+      var rootEl = document.documentElement;
+      var themeBtn = document.getElementById('themeToggle');
+      function syncThemeBtn() {
+        if (!themeBtn) return;
+        var isLight = rootEl.getAttribute('data-theme') === 'light';
+        themeBtn.textContent = isLight ? '☾' : '☀';
+        themeBtn.setAttribute('aria-label', isLight ? 'Switch to dark mode' : 'Switch to light mode');
+      }
+      if (themeBtn) {
+        themeBtn.addEventListener('click', function () {
+          var isLight = rootEl.getAttribute('data-theme') === 'light';
+          if (isLight) rootEl.removeAttribute('data-theme');
+          else rootEl.setAttribute('data-theme', 'light');
+          try { localStorage.setItem('humanizer_theme', isLight ? 'dark' : 'light'); } catch (e) {}
+          syncThemeBtn();
+        });
+      }
+      syncThemeBtn();
+    })();
+
     var API_PREFIX = (window.location.pathname.indexOf('/humanizer') === 0) ? '/api/humanizer' : '/api';
     var APP_BASE = (API_PREFIX === '/api/humanizer') ? '/humanizer' : '';
     var LOGIN_URL = APP_BASE + '/login?next=' + encodeURIComponent(window.location.pathname || (APP_BASE + '/app'));
