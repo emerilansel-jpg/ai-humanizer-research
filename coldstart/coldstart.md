@@ -1,5 +1,14 @@
 # Coldstart — AI Humanizer Engine & Research
 
+## 2026-12-28 — v52: Dark mode by default + light-mode toggle
+
+- **Status:** DONE, gates PASS, committed `c23417f`, deployed Version `849b4a34-6775-47b0-add0-ba933b03586e`, live smoke PASS.
+- **User feedback:** "ok sudah bagus, tapi bisa buat dark mode tidak? light mode terlalu terang."
+- **Change:** All four pages (`engine/landing.html`, `engine/auth.html`, `engine/index.html`, `engine/dashboard.html`) now default to a dark theme (slate/navy surfaces `#0b1120` / `#111a2e`, light text `#e6edf8`, sky-blue primary `#60a5fa` with dark text on primary buttons, `color-scheme: dark`) and expose a small ☀/☾ toggle in their nav/header. Light theme tokens are preserved under `:root[data-theme="light"]`; the choice persists per browser in `localStorage.humanizer_theme` (`dark`/`light`) with a tiny pre-paint `<script>` in each `<head>` to avoid a light flash on load. Default remains dark unless the user explicitly switches to light.
+- **Files:** `engine/landing.html`, `engine/auth.html`, `engine/index.html`, `engine/dashboard.html` (tokens + hardcoded colors replaced by CSS variables, theme toggle wiring), `engine/store.js` + `build_worker.js` (v52 version-log entry), `engine/test.unit.js` (Test 25 extended: all four pages must persist theme, have `themeToggle` + `data-theme`, and keep `color-scheme: dark` + light override), rebuilt `worker.js` (283,063 bytes).
+- **Gates:** `node --check` clean; `node engine/test.unit.js` 25/25 PASS; `benchmark/_parity_check.js` PARITY ALL OK; `npm run check:worker` PASS. Local browser check: landing/auth/studio/dashboard render dark (`rgb(11, 17, 32)`), dashboard theme toggle switches to light (`rgb(247, 248, 250)`), stores `humanizer_theme=light`, button glyph swaps. Screenshots reviewed for all four pages.
+- **Deploy + live smoke:** `npx wrangler deploy` OK, Version `849b4a34-6775-47b0-add0-ba933b03586e`. Live: `/humanizer` landing contains dark tokens + toggle; guest `/humanizer/app` still 302 login; `/humanizer/login` dark + toggle; version-log latest v52; health 200.
+
 ## 2026-12-28 — v51: UX redesign + clear auth boundary (landing / studio / dashboard)
 
 - **Status:** DONE, gates PASS, committed `283f42c`, deployed Version `6ebfd01e-51db-46e9-962d-c8f7b4c67a4d`, live smoke PASS.
