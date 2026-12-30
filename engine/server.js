@@ -9,8 +9,11 @@ const {
   analyzeSentences,
   autoLoopHumanize,
   scanTurnitinLive,
-  rehumanizeSentence
+  rehumanizeSentence,
+  callLLM,
+  isLLMConfigured
 } = require('./humanizer.js');
+const { createChatAgent } = require('./agent.js');
 const {
   createStore,
   hashPassword,
@@ -37,9 +40,19 @@ const HTML_PATH = path.join(__dirname, 'index.html');
 const AUTH_HTML_PATH = path.join(__dirname, 'auth.html');
 const LANDING_HTML_PATH = path.join(__dirname, 'landing.html');
 const DASHBOARD_HTML_PATH = path.join(__dirname, 'dashboard.html');
+const ASSISTANT_JS_PATH = path.join(__dirname, 'assistant.js');
 
 // Local dev uses the JSON-file store; swap in a KV namespace for Workers parity.
 const store = createStore(null);
+
+// Floating assistant agent (same tool contract as the Worker).
+const chatAgent = createChatAgent({
+  store: store,
+  callLLM: (systemPrompt, userPrompt) => callLLM(systemPrompt, userPrompt, 0.2, 0.05, {}, { fast: true }),
+  isEnabled: async () => isLLMConfigured(),
+  sanitize: sanitizeModelInfo,
+  randomToken: randomToken
+});
 
 // Admin gate: valid X-Admin-Key, or a logged-in user whose email is listed in
 // ADMIN_EMAILS. If neither is configured, admin endpoints are disabled.
@@ -121,6 +134,21 @@ const server = http.createServer(async (req, res) => {
     const reqPath = String(req.url || '/').split('?')[0];
     const isGetPage = req.method === 'GET' || req.method === 'HEAD';
     const pageBase = (reqPath === '/humanizer' || reqPath.indexOf('/humanizer/') === 0) ? '/humanizer' : '';
+
+    // Floating AI assistant widget script (served for both path prefixes and
+    // trailing-slash page URLs so the relative script tag always resolves).
+    const assistantPaths = ['/assistant.js', '/humanizer/assistant.js', '/app/assistant.js', '/humanizer/app/assistant.js', '/dashboard/assistant.js', '/humanizer/dashboard/assistant.js'];
+    if (assistantPaths.indexOf(reqPath) !== -1) {
+      try {
+        const js = fs.readFileSync(ASSISTANT_JS_PATH, 'utf8');
+        res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8', 'Cache-Control': 'no-cache' });
+        if (req.method === 'HEAD') return res.end();
+        return res.end(js);
+      } catch (err) {
+        res.writeHead(500, { 'Content-Type': 'text/plain' });
+        return res.end('Error loading assistant.js');
+      }
+    }
     const user = isGetPage ? await currentUser(store, cookieOf(req), authOf(req)) : null;
 
     // Landing page (public). Logged-in visitors go straight to the studio.
@@ -332,6 +360,53 @@ const server = http.createServer(async (req, res) => {
     return json(res, 200, { reports, total: idx.length });
   }
 
+  // ---- AI assistant chat (floating widget) ----
+  if (req.method === 'GET' && (req.url === '/api/chat/session' || req.url === '/api/humanizer/chat/session')) {
+    try {
+      const user = await currentUser(store, cookieOf(req), authOf(req));
+      if (!user) return json(res, 401, { ok: false, error: 'Please log in to use the assistant.' });
+      const out = await chatAgent.session(user);
+      return json(res, out.status, out.body);
+    } catch (err) {
+      return json(res, 500, { ok: false, error: sanitizeModelInfo(err.message) });
+    }
+  }
+
+  if (req.method === 'POST' && (req.url === '/api/chat/message' || req.url === '/api/humanizer/chat/message')) {
+    try {
+      const user = await currentUser(store, cookieOf(req), authOf(req));
+      if (!user) return json(res, 401, { ok: false, error: 'Please log in to use the assistant.' });
+      const body = JSON.parse((await readBody(req)) || '{}');
+      const out = await chatAgent.message(user, body);
+      return json(res, out.status, out.body);
+    } catch (err) {
+      return json(res, 500, { ok: false, error: sanitizeModelInfo(err.message) });
+    }
+  }
+
+  if (req.method === 'POST' && (req.url === '/api/chat/confirm' || req.url === '/api/humanizer/chat/confirm')) {
+    try {
+      const user = await currentUser(store, cookieOf(req), authOf(req));
+      if (!user) return json(res, 401, { ok: false, error: 'Please log in to use the assistant.' });
+      const body = JSON.parse((await readBody(req)) || '{}');
+      const out = await chatAgent.confirm(user, body);
+      return json(res, out.status, out.body);
+    } catch (err) {
+      return json(res, 500, { ok: false, error: sanitizeModelInfo(err.message) });
+    }
+  }
+
+  if (req.method === 'POST' && (req.url === '/api/chat/session/reset' || req.url === '/api/humanizer/chat/session/reset')) {
+    try {
+      const user = await currentUser(store, cookieOf(req), authOf(req));
+      if (!user) return json(res, 401, { ok: false, error: 'Please log in to use the assistant.' });
+      const out = await chatAgent.reset(user);
+      return json(res, out.status, out.body);
+    } catch (err) {
+      return json(res, 500, { ok: false, error: sanitizeModelInfo(err.message) });
+    }
+  }
+
   if (req.method === 'GET' && (req.url === '/api/health' || req.url === '/api/humanizer/health' || req.url === '/health' || req.url === '/humanizer/health')) {
     return json(res, 200, { status: 'ok', server: 'ai-humanizer-local', time: new Date().toISOString() });
   }
@@ -375,7 +450,7 @@ const server = http.createServer(async (req, res) => {
         if (oldest !== id) progressJobs.delete(oldest);
       }
 
-      const result = await autoLoopHumanize(text || '', mode || 'academic_turnitin', (p) => {
+      const result = await autoLoopHumanize(text || '', mode || 'balance', (p) => {
         job.phase = p.phase;
         job.done = p.done;
         job.total = p.total;
@@ -433,7 +508,7 @@ const server = http.createServer(async (req, res) => {
       const user = await currentUser(store, cookieOf(req), authOf(req));
       if (!user) return json(res, 401, { error: 'Please log in to rewrite sentences.' });
       const { sentence, contextBefore, contextAfter, mode } = JSON.parse((await readBody(req)) || '{}');
-      const rewritten = await rehumanizeSentence(sentence, contextBefore, contextAfter, mode || 'academic_turnitin');
+      const rewritten = await rehumanizeSentence(sentence, contextBefore, contextAfter, mode || 'balance');
       return json(res, 200, { rewritten });
     } catch (err) {
       return json(res, 500, { error: sanitizeModelInfo(err.message) });

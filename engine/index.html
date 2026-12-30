@@ -144,12 +144,11 @@
     .dot-red { background: var(--red); }
 
     .checks { flex: 1; min-width: 260px; }
-    .checks summary { cursor: pointer; font-size: 0.87rem; font-weight: 700; color: var(--text); padding: 8px 0; list-style: none; display: flex; align-items: center; gap: 8px; }
-    .checks summary::-webkit-details-marker { display: none; }
-    .checks summary::before { content: "▸"; color: var(--muted); font-size: 0.8rem; transition: transform 0.15s; }
-    .checks[open] summary::before { content: "▾"; }
-    .checks summary span { font-size: 0.72rem; font-weight: 700; color: var(--muted); background: var(--bg); border: 1px solid var(--border); border-radius: 999px; padding: 1px 8px; }
-    .detector-badges { display: grid; grid-template-columns: repeat(auto-fill, minmax(125px, 1fr)); gap: 8px; margin-top: 6px; }
+    .checks-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+    .checks-title { font-size: 0.87rem; font-weight: 700; color: var(--text); }
+    .checks-count { font-size: 0.72rem; font-weight: 700; color: var(--muted); background: var(--bg); border: 1px solid var(--border); border-radius: 999px; padding: 1px 8px; }
+    .checks-note { font-size: 0.76rem; color: var(--muted); }
+    .detector-badges { display: grid; grid-template-columns: repeat(auto-fill, minmax(125px, 1fr)); gap: 8px; margin-top: 0; }
     .badge-item { background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 9px 10px; text-align: center; }
     .badge-name { font-size: 0.7rem; color: var(--muted); font-weight: 600; margin-bottom: 2px; }
     .badge-status { font-size: 0.82rem; font-weight: 700; }
@@ -181,6 +180,7 @@
     select:focus { border-color: var(--primary); }
     .cost-hint { font-size: 0.8rem; color: var(--muted); margin-top: 10px; }
     .cost-hint b { color: var(--text); }
+    .bypass-hint { font-size: 0.76rem; color: var(--muted); margin-top: 8px; line-height: 1.45; }
 
     /* Heatmap */
     .heatmap-p { margin-bottom: 14px; line-height: 1.75; }
@@ -252,7 +252,6 @@
         <span id="accountEmail" class="account-email"></span>
         <a id="creditPill" class="credit-pill" href="/dashboard" title="View credits and coupons on your dashboard">0 credits</a>
         <button type="button" class="btn btn-ghost btn-sm theme-btn" id="themeToggle" title="Switch theme" aria-label="Switch to light mode">☀</button>
-        <button type="button" class="btn btn-ghost btn-sm" onclick="openModal('bugModal')">Feedback</button>
         <button type="button" class="btn btn-ghost btn-sm" onclick="openModal('versionModal')">Versions</button>
         <button type="button" class="btn btn-ghost btn-sm" onclick="openModal('adminModal')">Admin</button>
         <button type="button" class="btn btn-secondary btn-sm" id="btnLogout" onclick="logoutUser()">Log out</button>
@@ -260,21 +259,17 @@
     </div>
   </header>
 
-  <!-- Feedback modal -->
-  <div class="modal-overlay" id="bugModal" style="display:none;">
-    <div class="modal-card">
-      <div class="panel-top"><span class="panel-title">Send feedback</span><button type="button" class="btn btn-ghost btn-sm" onclick="closeModal('bugModal')">&times;</button></div>
-      <select id="bugType" class="modal-input">
-        <option value="bug">Bug report — something broke</option>
-        <option value="feature">Feature request — an idea to add</option>
-      </select>
-      <input id="bugTitle" class="modal-input" placeholder="Short title">
-      <textarea id="bugDesc" class="modal-input" style="min-height:110px; height:110px;" placeholder="What happened? Steps to reproduce, or describe the feature you want."></textarea>
-      <input id="bugEmail" class="modal-input" placeholder="Email (optional, for follow-up)">
-      <button type="button" class="btn btn-primary" style="width:100%;" onclick="submitBug()">Submit feedback</button>
-      <div id="bugStatus" style="font-size:0.8rem; margin-top:8px; color:var(--muted);"></div>
-    </div>
-  </div>
+  <!-- Fallback feedback form: the floating AI assistant uses this only when the AI service is unavailable. -->
+  <template id="legacyFeedbackForm">
+    <select id="bugType" class="modal-input" aria-label="Feedback type">
+      <option value="bug">Bug report - something broke</option>
+      <option value="feature">Feature request - an idea to add</option>
+    </select>
+    <input id="bugTitle" class="modal-input" placeholder="Short title">
+    <textarea id="bugDesc" class="modal-input" style="min-height:110px; height:110px;" placeholder="What happened? Steps to reproduce, or describe the feature you want."></textarea>
+    <button type="button" class="btn btn-primary" id="bugSubmit" style="width:100%;">Submit feedback</button>
+    <div id="bugStatus" style="font-size:0.8rem; margin-top:8px; color:var(--muted);"></div>
+  </template>
 
   <!-- Version log modal -->
   <div class="modal-overlay" id="versionModal" style="display:none;">
@@ -327,8 +322,8 @@
       </div>
       <div class="steps-mini">
         <span><b>1</b> Paste text</span>
-        <span><b>2</b> Rewrite &amp; check</span>
-        <span><b>3</b> Copy result</span>
+        <span><b>2</b> Scan</span>
+        <span><b>3</b> Humanize &amp; copy</span>
       </div>
     </section>
 
@@ -353,8 +348,12 @@
             <div><span class="dot dot-red"></span>AI <b id="valAi">0%</b></div>
           </div>
         </div>
-        <details class="checks">
-          <summary>All detector checks <span id="checksCount">10</span></summary>
+        <div class="checks">
+          <div class="checks-head">
+            <span class="checks-title">All detector checks</span>
+            <span class="checks-count" id="checksCount">10</span>
+            <span class="checks-note">Every scan checks all 10.</span>
+          </div>
           <div class="detector-badges" id="badgesContainer">
             <div class="badge-item"><div class="badge-name">Turnitin (proxy est.)</div><div class="badge-status pass" id="det_turnitin">0% AI</div></div>
             <div class="badge-item"><div class="badge-name">ZeroGPT</div><div class="badge-status pass" id="det_zerogpt">0% AI</div></div>
@@ -368,7 +367,7 @@
             <div class="badge-item"><div class="badge-name">QuillBot (estimate)</div><div class="badge-status pass" id="det_quillbot">✓ Clean (0%)</div></div>
           </div>
           <p class="hint" style="margin-top:8px;">Some checks are local estimates or proxy scans. Treat them as signals, not official grades.</p>
-        </details>
+        </div>
       </div>
     </section>
 
@@ -390,19 +389,21 @@
 
         <div class="controls-bar">
           <div class="field">
-            <label for="mode">Writing style</label>
+            <label for="mode">Detector to bypass</label>
             <select id="mode">
-              <option value="balance" selected>Balanced (recommended)</option>
-              <option value="academic_turnitin">Academic essay</option>
-              <option value="universal">General</option>
-              <option value="conversational_zerogpt">Conversational</option>
+              <option value="balance" selected>Bypass all detectors (recommended)</option>
+              <option value="academic_turnitin">Bypass Turnitin (academic)</option>
+              <option value="conversational_zerogpt">Bypass ZeroGPT (conversational)</option>
+              <option value="universal">Bypass Turnitin + ZeroGPT (general)</option>
             </select>
           </div>
-          <button type="button" id="btnAutoLoop" class="btn btn-primary">Rewrite &amp; humanize</button>
-          <button type="button" id="btnScanOriginal" class="btn btn-secondary">Scan original</button>
+          <button type="button" id="btnScanOriginal" class="btn btn-primary">Scan</button>
+          <button type="button" id="btnAutoLoop" class="btn btn-primary" style="display:none;">Humanize</button>
+          <button type="button" id="btnScanAndHumanize" class="btn btn-secondary" title="Scan first, then humanize in one click">Scan &amp; Humanize</button>
           <button type="button" id="btnLiveTurnitin" class="btn btn-ghost" title="Proxy scan; not official Turnitin">Live proxy scan</button>
         </div>
-        <div class="cost-hint">A full rewrite costs <b>10 credits</b>. <span id="creditHint">Check your balance on the dashboard.</span></div>
+        <div class="bypass-hint" id="bypassHint">Choose the detector that matters most for this text. "Bypass all detectors" balances all 10 checks at once (Turnitin, ZeroGPT, GPTZero, CopyLeaks, Originality, SynthID, ChatGPT watermark, Claude, and QuillBot).</div>
+        <div class="cost-hint">Scan is free. Humanize costs <b>10 credits</b>. <span id="creditHint">Check your balance on the dashboard.</span></div>
       </section>
 
       <!-- Step 2: Humanized output -->
@@ -429,7 +430,7 @@
 
         <!-- Highlights view -->
         <div class="output-box" id="heatmapBox" style="display:none;">
-          <span style="color: var(--muted);">Click "Rewrite &amp; humanize" or "Scan original" to see sentence-level highlights.</span>
+          <span style="color: var(--muted);">Click "Scan" to see sentence-level highlights. Once the scan finishes, click "Humanize".</span>
         </div>
 
         <div class="legend-bar">
@@ -480,6 +481,27 @@
     var currentEvaluation = null;
     var selectedSentence = null;
     var activeTab = 'clean';
+    var scannedText = null;
+
+    // Two-step flow: Scan first, then the Humanize button appears. Before the
+    // first scan, a one-click "Scan & Humanize" shortcut is offered as well.
+    function setScanFlow(state) {
+      var btnScan = document.getElementById('btnScanOriginal');
+      var btnHumanize = document.getElementById('btnAutoLoop');
+      var btnCombo = document.getElementById('btnScanAndHumanize');
+      if (!btnScan || !btnHumanize) return;
+      if (state === 'scanned') {
+        btnScan.textContent = 'Rescan';
+        btnScan.className = 'btn btn-secondary';
+        btnHumanize.style.display = '';
+        if (btnCombo) btnCombo.style.display = 'none';
+      } else {
+        btnScan.textContent = 'Scan';
+        btnScan.className = 'btn btn-primary';
+        btnHumanize.style.display = 'none';
+        if (btnCombo) btnCombo.style.display = '';
+      }
+    }
 
     // Prefix-aware navigation links.
     document.getElementById('brandLink').href = APP_BASE || '/';
@@ -645,9 +667,13 @@
       var text = document.getElementById('inputText').value;
       if (!text.trim()) {
         setStatus('Paste some text first', 'err');
-        return;
+        return false;
       }
 
+      var btnScan = document.getElementById('btnScanOriginal');
+      var btnCombo = document.getElementById('btnScanAndHumanize');
+      btnScan.disabled = true;
+      if (btnCombo) btnCombo.disabled = true;
       setStatus('Scanning original...', '');
       try {
         var r = await api('/analyze-heatmap', {
@@ -659,10 +685,23 @@
         updateDetectorsUI(r.data.evaluation);
         renderHeatmapGrouped(r.data.evaluation);
         switchOutputTab('heatmap');
-        setStatus('Original scanned', 'ok');
+        scannedText = text;
+        setScanFlow('scanned');
+        setStatus('Scan complete - click Humanize', 'ok');
+        return true;
       } catch (err) {
         setStatus('Scan failed: ' + (err && err.message ? err.message : String(err)), 'err');
+        return false;
+      } finally {
+        btnScan.disabled = false;
+        if (btnCombo) btnCombo.disabled = false;
       }
+    }
+
+    async function runScanAndHumanize() {
+      var ok = await runScanOriginal();
+      if (!ok) return;
+      await runAutoLoop();
     }
 
     async function runAutoLoop() {
@@ -672,10 +711,14 @@
         setStatus('Paste some text first', 'err');
         return;
       }
+      if (scannedText !== text) {
+        var scanned = await runScanOriginal();
+        if (!scanned) return;
+      }
 
       var btn = document.getElementById('btnAutoLoop');
       btn.disabled = true;
-      btn.textContent = 'Rewriting & verifying...';
+      btn.textContent = 'Humanizing...';
       setStatus('Starting rewrite...', '');
 
       // Progress polling: long documents take minutes, so the server reports
@@ -777,7 +820,7 @@
       } finally {
         if (pollTimer) clearInterval(pollTimer);
         btn.disabled = false;
-        btn.textContent = 'Rewrite & humanize';
+        btn.textContent = 'Humanize';
       }
     }
 
@@ -917,18 +960,32 @@
     function clearInput() {
       document.getElementById('inputText').value = '';
       updateWordCounts();
+      scannedText = null;
+      setScanFlow('idle');
+      setStatus('Ready to scan', '');
     }
 
     function pasteSample() {
       var sample = "Artificial intelligence plays a pivotal role in the transformation of modern higher education. In today's rapidly evolving digital landscape, universities are increasingly adopting automated machine learning systems to optimize administrative workflows and enhance pedagogical outcomes. Furthermore, adaptive algorithms foster personalized learning by continuously tracking individual student metrics and dynamically tailoring curricular materials.\n\nIt is important to note that these computational frameworks serve as a cornerstone for contemporary educational methodology, thereby ensuring that students receive targeted feedback in real time. Moreover, the integration of generative AI delves into novel paradigms of research and critical inquiry, paving the way for unprecedented intellectual breakthroughs. In conclusion, while algorithmic assessment presents certain ethical dilemmas regarding data privacy and academic integrity, its capacity to revolutionize pedagogical paradigms stands as an enduring testament to the power of human ingenuity.";
       document.getElementById('inputText').value = sample;
       updateWordCounts();
+      scannedText = null;
+      setScanFlow('idle');
+      setStatus('Sample loaded - click Scan', '');
     }
 
-    document.getElementById('inputText').addEventListener('input', updateWordCounts);
+    document.getElementById('inputText').addEventListener('input', function() {
+      updateWordCounts();
+      if (scannedText !== null && document.getElementById('inputText').value !== scannedText) {
+        scannedText = null;
+        setScanFlow('idle');
+        setStatus('Text changed - scan again', '');
+      }
+    });
     document.getElementById('outputText').addEventListener('input', updateWordCounts);
     document.getElementById('btnScanOriginal').addEventListener('click', runScanOriginal);
     document.getElementById('btnAutoLoop').addEventListener('click', runAutoLoop);
+    document.getElementById('btnScanAndHumanize').addEventListener('click', runScanAndHumanize);
     document.getElementById('btnLiveTurnitin').addEventListener('click', runLiveTurnitinScan);
     document.getElementById('btnFixSentence').addEventListener('click', fixSingleSentence);
     document.getElementById('btnSample').addEventListener('click', pasteSample);
@@ -938,7 +995,7 @@
     document.getElementById('btnCopyText').addEventListener('click', copyCleanText);
     document.getElementById('btnCloseFixer').addEventListener('click', closeFixer);
 
-    // ---- Account / feedback / version-log / admin UI ----
+    // ---- Account / version-log / admin UI ----
     function openModal(id) { var ov=document.querySelectorAll('.modal-overlay'); for(var i=0;i<ov.length;i++) ov[i].style.display='none'; document.getElementById(id).style.display = 'flex'; }
     function closeModal(id) { document.getElementById(id).style.display = 'none'; }
 
@@ -965,28 +1022,6 @@
     async function logoutUser() {
       try { await api('/logout', { method: 'POST' }); } catch (e) {}
       window.location.href = APP_BASE + '/login';
-    }
-
-    async function submitBug() {
-      var kind = document.getElementById('bugType').value;
-      var t = document.getElementById('bugTitle').value.trim();
-      var d = document.getElementById('bugDesc').value.trim();
-      var e = document.getElementById('bugEmail').value.trim();
-      var st = document.getElementById('bugStatus');
-      if (t.length < 3 || d.length < 10) {
-        st.textContent = 'Please add a short title and a description (min 10 characters).';
-        return;
-      }
-      st.textContent = 'Sending...';
-      var r = await api('/reports', { method: 'POST', body: JSON.stringify({ type: kind, title: t, description: d, email: e }) });
-      if (r.ok) {
-        st.textContent = kind === 'feature' ? '✓ Feature request submitted. Thanks!' : '✓ Bug report submitted. Thank you!';
-        document.getElementById('bugTitle').value = '';
-        document.getElementById('bugDesc').value = '';
-        setTimeout(function() { closeModal('bugModal'); st.textContent = ''; }, 900);
-      } else {
-        st.textContent = (r.data && r.data.error) || 'Failed';
-      }
     }
 
     async function loadVersions() {
@@ -1094,7 +1129,9 @@
     };
 
     // Init: restore account state from the HttpOnly session cookie.
+    setScanFlow('idle');
     refreshMe();
   </script>
+  <script src="assistant.js" defer></script>
 </body>
 </html>

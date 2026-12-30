@@ -781,6 +781,138 @@ People are trading clicks for plain questions, so getting seen now depends on ho
     }
   });
 
+  await test('Test 26: UX clarity and floating AI assistant (v53)', async () => {
+    const root = path.join(__dirname, '..');
+    const studio = fs.readFileSync(path.join(root, 'engine/index.html'), 'utf8');
+    const dashboard = fs.readFileSync(path.join(root, 'engine/dashboard.html'), 'utf8');
+    const assistantJs = fs.readFileSync(path.join(root, 'engine/assistant.js'), 'utf8');
+    const agentSrc = fs.readFileSync(path.join(root, 'engine/agent.js'), 'utf8');
+    const serverSrc = fs.readFileSync(path.join(root, 'engine/server.js'), 'utf8');
+    const workerSrc = fs.readFileSync(path.join(root, 'worker.js'), 'utf8');
+    const builderSrc = fs.readFileSync(path.join(root, 'build_worker.js'), 'utf8');
+
+    // 1) All 10 detector checks are always visible (no dropdown).
+    assert(!studio.includes('<details'), 'studio must not hide detector checks in a dropdown');
+    for (const id of ['det_turnitin', 'det_zerogpt', 'det_gptzero', 'det_copyleaks', 'det_writer', 'det_originality', 'det_synthid', 'det_chatgpt_wm', 'det_claude_det', 'det_quillbot']) {
+      assert(studio.includes('id="' + id + '"'), `studio must show ${id} badge`);
+    }
+    assert(studio.includes('All detector checks') && studio.includes('id="checksCount">10<'), 'studio labels the full detector list with a count of 10');
+
+    // 2) Two-step flow: Scan first, then Humanize appears, plus a combo shortcut.
+    assert(studio.includes('id="btnScanOriginal"') && studio.includes('id="btnAutoLoop"') && studio.includes('id="btnScanAndHumanize"'), 'studio offers Scan, Humanize, and Scan & Humanize');
+    assert(studio.includes('Scan &amp; Humanize'), 'combo button is labeled Scan & Humanize');
+    assert(studio.includes('function setScanFlow') && studio.includes("setScanFlow('scanned')") && studio.includes('scannedText'), 'studio tracks scan state for the two-step flow');
+    assert(/btnHumanize\.style\.display = 'none'/.test(studio) && /btnHumanize\.style\.display = ''/.test(studio), 'Humanize button toggles on after scan');
+
+    // 3) Writing style replaced by a plain detector-bypass selector.
+    assert(!/Writing style/i.test(studio), 'Writing style control is removed');
+    assert(studio.includes('Detector to bypass') && studio.includes('id="mode"'), 'studio exposes a detector bypass selector');
+    for (const label of ['Bypass all detectors', 'Bypass Turnitin', 'Bypass ZeroGPT', 'Bypass Turnitin + ZeroGPT']) {
+      assert(studio.includes(label), `bypass selector includes "${label}"`);
+    }
+    assert(studio.includes('<option value="balance" selected>'), 'balance mode is the selected default');
+
+    // 4) Floating assistant is wired into studio + dashboard and served by server + worker.
+    assert(studio.includes('<script src="assistant.js" defer></script>'), 'studio loads the floating assistant script');
+    assert(dashboard.includes('<script src="assistant.js" defer></script>'), 'dashboard loads the floating assistant script');
+    assert(assistantJs.includes("position: fixed") && assistantJs.includes('right: 18px') && assistantJs.includes('bottom: 18px'), 'assistant FAB is fixed to the bottom-right');
+    assert(assistantJs.includes('Report a bug') && assistantJs.includes('Request a feature'), 'assistant offers bug + feature actions');
+    assert(!/mimo|pesatrouter|xiaomimimo/i.test(assistantJs), 'assistant widget must not expose model/provider names');
+    for (const [name, src] of [['server', serverSrc], ['builder', builderSrc], ['worker', workerSrc]]) {
+      assert(src.includes('/assistant.js') && src.includes('/humanizer/assistant.js'), `${name} serves the assistant script for both path prefixes`);
+      assert(src.includes('/api/chat/session') && src.includes('/api/chat/message') && src.includes('/api/chat/confirm') && src.includes('/api/chat/session/reset'), `${name} exposes the assistant chat routes`);
+    }
+    assert(workerSrc.includes('ASSISTANT_JS') && workerSrc.includes('createWorkerChatAgent'), 'worker embeds the assistant and agent');
+    assert(agentSrc.includes("const CHAT_TOOLS = ['create_ticket', 'list_my_tickets', 'get_my_ticket'];"), 'agent tool whitelist is fixed');
+
+    // 5) Agent behavior: strict JSON, pending confirmation, ownership, reset.
+    const { createChatAgent, parseAssistantJson, normalizeAssistantAction } = require('./agent.js');
+    const parsed = parseAssistantJson('```json\n{"reply":"Hi","action":null}\n```');
+    assert(parsed && parsed.reply === 'Hi' && parsed.action === null, 'agent parses fenced JSON replies');
+    const norm = normalizeAssistantAction({ tool: 'list_my_tickets', args: {} });
+    assert(norm && norm.tool === 'list_my_tickets', 'agent normalizes action objects');
+
+    const mem = new Map();
+    const fakeStore = {
+      async get(k, fb) { return mem.has(k) ? mem.get(k) : fb; },
+      async put(k, v) { mem.set(k, v); },
+      async del(k) { mem.delete(k); }
+    };
+    const llmQueue = [
+      JSON.stringify({ reply: 'I can prepare that.', action: { tool: 'create_ticket', args: { type: 'feature', description: 'Add a CSV export button to the dashboard history table.' } } }),
+      JSON.stringify({ reply: 'Here are your reports.', action: { tool: 'list_my_tickets', args: {} } }),
+      JSON.stringify({ reply: 'Let me look.', action: { tool: 'get_my_ticket', args: { ticket_id: 'r_other' } } }),
+      JSON.stringify({ reply: 'Sure.', action: { tool: 'delete_all_users', args: {} } })
+    ];
+    let seq = 0;
+    const agent = createChatAgent({
+      store: fakeStore,
+      callLLM: async () => llmQueue.shift(),
+      isEnabled: async () => true,
+      sanitize: v => String(v),
+      randomToken: n => (++seq).toString(16).padStart((n || 8) * 2, '0')
+    });
+    const u1 = { id: 'u1', email: 'u1@example.com' };
+    const u2 = { id: 'u2', email: 'u2@example.com' };
+
+    const initial = await agent.session(u1);
+    assert(initial.status === 200 && initial.body.enabled === true && initial.body.session === null && initial.body.messages.length === 0, 'fresh session starts empty');
+
+    const msg = await agent.message(u1, { text: 'Please add a CSV export button to the dashboard history table.' });
+    assert(msg.status === 200 && msg.body.pending_action && msg.body.pending_action.tool === 'create_ticket', 'create_ticket becomes a pending action');
+    assert(msg.body.pending_action.summary.includes('Submit feature request'), 'pending action summarizes the feature request');
+    assert(!(await fakeStore.get('report-idx', [])).length, 'nothing is stored before confirmation');
+
+    const deny = await agent.confirm(u2, { pending_action_id: msg.body.pending_action.id, confirm: true });
+    assert(deny.status === 404, 'another user cannot confirm the pending action');
+    const accepted = await agent.confirm(u1, { pending_action_id: msg.body.pending_action.id, confirm: true });
+    assert(accepted.status === 200 && accepted.body.ok_result === true && accepted.body.result.type === 'feature', 'owner confirmation submits the ticket');
+    const idx = await fakeStore.get('report-idx', []);
+    assert(idx.length === 1, 'confirmed ticket is added to the report index');
+    const stored = await fakeStore.get('report:' + accepted.body.result.id, null);
+    assert(stored && stored.type === 'feature' && stored.userId === 'u1' && stored.email === 'u1@example.com' && stored.status === 'open', 'confirmed ticket stores type, owner, and email');
+    assert(stored.title.length >= 3 && stored.description.includes('CSV export'), 'ticket title and description are populated');
+    const replay = await agent.confirm(u1, { pending_action_id: msg.body.pending_action.id, confirm: true });
+    assert(replay.status === 400, 'pending action cannot be confirmed twice');
+
+    await fakeStore.put('report:r_other', { id: 'r_other', type: 'bug', title: 'Other user bug', description: 'Private report details here.', userId: 'u2', email: 'u2@example.com', status: 'open' });
+    await fakeStore.put('report-idx', idx.concat(['r_other']));
+
+    const listed = await agent.message(u1, { text: 'Show my reports' });
+    assert(listed.status === 200 && listed.body.action_result && listed.body.action_result.ok === true, 'list_my_tickets runs immediately');
+    assert(listed.body.action_result.result.tickets.length === 1 && listed.body.action_result.result.tickets[0].id === accepted.body.result.id, 'list_my_tickets only returns the user own tickets');
+
+    const other = await agent.message(u1, { text: 'Show ticket r_other' });
+    assert(other.body.action_result && other.body.action_result.ok === false && /not found/i.test(other.body.action_result.error), 'get_my_ticket rejects reports owned by other users');
+
+    const unknown = await agent.message(u1, { text: 'Delete everything' });
+    assert(unknown.body.action_result && unknown.body.action_result.ok === false && /can't run that action/i.test(unknown.body.action_result.error), 'unknown tool actions are rejected');
+
+    const reset = await agent.reset(u1);
+    assert(reset.status === 200 && reset.body.ok === true, 'reset succeeds');
+    const afterReset = await agent.session(u1);
+    assert(afterReset.body.session === null && afterReset.body.messages.length === 0, 'reset clears the open session');
+
+    const failingAgent = createChatAgent({
+      store: fakeStore,
+      callLLM: async () => { throw new Error('LLM call failed (402): insufficient balance upstream'); },
+      isEnabled: async () => true,
+      sanitize: v => String(v),
+      randomToken: n => (++seq).toString(16).padStart((n || 8) * 2, '0')
+    });
+    const failed = await failingAgent.message(u1, { text: 'Hello' });
+    assert(failed.status === 502 && failed.body.ok === false, 'upstream LLM failure returns 502');
+    assert(/temporarily unavailable/i.test(failed.body.error) && !/402|insufficient/i.test(failed.body.error), 'assistant hides raw provider errors from the user');
+    assert(workerSrc.includes('fallbackEnv'), 'worker assistant falls back to the backup provider when the primary fails');
+
+    // Chat routes must require login.
+    for (const src of [serverSrc, workerSrc]) {
+      assert(src.includes('Please log in to use the assistant.'), 'chat endpoints require a signed-in user');
+      assert(src.includes("mode || 'balance'"), 'server and worker default to balance mode');
+    }
+    assert(!/academic_turnitin'/.test(serverSrc) && !/academic_turnitin'/.test(workerSrc.slice(workerSrc.lastIndexOf("mode || '"))), 'no stale academic_turnitin default remains');
+  });
+
   console.log('\nALL DETERMINISTIC UNIT TESTS PASSED.');
 })().catch(err => {
   console.error(err);

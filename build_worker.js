@@ -6,6 +6,8 @@ const html = fs.readFileSync(path.join(__dirname, 'engine', 'index.html'), 'utf8
 const authHtml = fs.readFileSync(path.join(__dirname, 'engine', 'auth.html'), 'utf8');
 const landingHtml = fs.readFileSync(path.join(__dirname, 'engine', 'landing.html'), 'utf8');
 const dashboardHtml = fs.readFileSync(path.join(__dirname, 'engine', 'dashboard.html'), 'utf8');
+const assistantJs = fs.readFileSync(path.join(__dirname, 'engine', 'assistant.js'), 'utf8');
+const agentModuleSource = fs.readFileSync(path.join(__dirname, 'engine', 'agent.js'), 'utf8');
 
 // Inline the single-source-of-truth tell patterns as JSON so worker.js stays
 // a dependency-free single file while never drifting from engine/tells.js.
@@ -24,6 +26,7 @@ const HTML_CONTENT = ${JSON.stringify(html)};
 const AUTH_CONTENT = ${JSON.stringify(authHtml)};
 const LANDING_CONTENT = ${JSON.stringify(landingHtml)};
 const DASHBOARD_CONTENT = ${JSON.stringify(dashboardHtml)};
+const ASSISTANT_JS = ${JSON.stringify(assistantJs)};
 
 // Layer A invisible / near-invisible Unicode set (watermarks-remover mark-classes):
 // zwj_family, bidi controls, tag_chars, variation_selector, private_use,
@@ -2015,7 +2018,8 @@ const VERSION_LOG = [
   { version: 'v49', date: '2026-12-16', note: 'QuillBot local score recalibrated on live 0% controls (Wikipedia human prose, GEO passage): no risk for absent contractions, short punch sentences, length CV, or natural repeated openers; risk now needs positive AI evidence (formula hits, corpus-phrase weight, stock transitions, extreme rhythm, parallel list structure). Wikipedia text 56 -> 0, GEO text 52 -> 0.' },
   { version: 'v50', date: '2026-12-21', note: 'Beta access: standalone login and register pages, one-time per-user coupon redemption with admin coupon creation, bug-report and feature-request intake, and admin-only model details (public version log and error messages no longer expose the rewrite model).' },
   { version: 'v51', date: '2026-12-28', note: 'Cleaner, simpler interface: new public home page, login-protected studio, and an account dashboard for credits, coupons, history, and feedback.' },
-  { version: 'v52', date: '2026-12-28', note: 'Dark mode by default across the home page, login, studio, and dashboard, with a one-click light-mode toggle saved per browser.' }
+  { version: 'v52', date: '2026-12-28', note: 'Dark mode by default across the home page, login, studio, and dashboard, with a one-click light-mode toggle saved per browser.' },
+  { version: 'v53', date: '2026-12-30', note: 'Clearer studio flow and AI assistant: all 10 detector checks shown at once, two-step Scan then Humanize with a one-click Scan & Humanize shortcut, a plain Detector to bypass selector instead of Writing style, and a floating AI assistant (bottom right) for questions, bug reports, and feature requests with confirmation before sending.' }
 ];
 // Beta coupon codes. Redemption is tracked per user and per code (maxUses).
 const COUPONS = {
@@ -2266,6 +2270,48 @@ function jsonRes(obj, status, extraHeaders) {
   });
 }
 
+// ---- In-app assistant (KV-backed, same contract as engine/agent.js) ----
+function createKvStore(env) {
+  return {
+    async get(key, fallback) {
+      if (!env.DATA) return fallback;
+      const raw = await env.DATA.get(key, 'json');
+      return raw === null || raw === undefined ? fallback : raw;
+    },
+    async put(key, value) {
+      if (env.DATA) await env.DATA.put(key, JSON.stringify(value));
+    },
+    async del(key) {
+      if (env.DATA) await env.DATA.delete(key);
+    }
+  };
+}
+
+function createWorkerChatAgent(env) {
+  const hasPesat = Boolean(env.PESATROUTER_API_KEY || env.PESAT_API_KEY);
+  return createChatAgent({
+    store: createKvStore(env),
+    callLLM: async function (systemPrompt, userPrompt) {
+      try {
+        return await callLLM(systemPrompt, userPrompt, 0.2, 0.05, env, { fast: true });
+      } catch (err) {
+        // If the primary key is exhausted or rejected, the assistant still
+        // answers through the fallback provider instead of failing the chat.
+        if (!hasPesat || !env.MIMO_API_KEY) throw err;
+        const fallbackEnv = Object.assign({}, env, { MIMO_API_KEY: '' });
+        return await callLLM(systemPrompt, userPrompt, 0.2, 0.05, fallbackEnv, { fast: true });
+      }
+    },
+    isEnabled: async function () {
+      return Boolean(env.MIMO_API_KEY || hasPesat);
+    },
+    sanitize: sanitizeModelInfo,
+    randomToken: randomToken
+  });
+}
+
+/* __AGENT_MODULE__ */
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
@@ -2297,6 +2343,16 @@ export default {
     const isGetPage = request.method === 'GET' || request.method === 'HEAD';
     const pageBase = pathname.indexOf('/humanizer') === 0 ? '/humanizer' : '';
     const pageHeaders = { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache', ...corsHeaders };
+
+    // Floating AI assistant widget script (served for both path prefixes and
+    // trailing-slash page URLs so the relative script tag always resolves).
+    if (isGetPage && (pathname === '/assistant.js' || pathname === '/humanizer/assistant.js' ||
+        pathname === '/app/assistant.js' || pathname === '/humanizer/app/assistant.js' ||
+        pathname === '/dashboard/assistant.js' || pathname === '/humanizer/dashboard/assistant.js')) {
+      const jsHeaders = { 'Content-Type': 'application/javascript; charset=utf-8', 'Cache-Control': 'no-cache', ...corsHeaders };
+      if (request.method === 'HEAD') return new Response(null, { status: 200, headers: jsHeaders });
+      return new Response(ASSISTANT_JS, { headers: jsHeaders });
+    }
 
     if (isGetPage && (pathname === '/' || pathname === '/humanizer' || pathname === '/humanizer/')) {
       const landingUser = await currentUser(env, request);
@@ -2395,6 +2451,53 @@ export default {
       const token = tokenFromRequest(request);
       if (token && env.DATA) await env.DATA.delete('sess:' + token);
       return jsonRes({ ok: true }, 200, { ...corsHeaders, 'Set-Cookie': 'humanizer_token=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0' });
+    }
+
+    // ---- AI assistant chat (floating widget) ----
+    if (request.method === 'GET' && (pathname === '/api/chat/session' || pathname === '/api/humanizer/chat/session')) {
+      try {
+        const user = await currentUser(env, request);
+        if (!user) return jsonRes({ ok: false, error: 'Please log in to use the assistant.' }, 401, corsHeaders);
+        const out = await createWorkerChatAgent(env).session(user);
+        return jsonRes(out.body, out.status, corsHeaders);
+      } catch (err) {
+        return jsonRes({ ok: false, error: sanitizeModelInfo(err.message) }, 500, corsHeaders);
+      }
+    }
+
+    if (request.method === 'POST' && (pathname === '/api/chat/message' || pathname === '/api/humanizer/chat/message')) {
+      try {
+        const user = await currentUser(env, request);
+        if (!user) return jsonRes({ ok: false, error: 'Please log in to use the assistant.' }, 401, corsHeaders);
+        const body = await request.json();
+        const out = await createWorkerChatAgent(env).message(user, body);
+        return jsonRes(out.body, out.status, corsHeaders);
+      } catch (err) {
+        return jsonRes({ ok: false, error: sanitizeModelInfo(err.message) }, 500, corsHeaders);
+      }
+    }
+
+    if (request.method === 'POST' && (pathname === '/api/chat/confirm' || pathname === '/api/humanizer/chat/confirm')) {
+      try {
+        const user = await currentUser(env, request);
+        if (!user) return jsonRes({ ok: false, error: 'Please log in to use the assistant.' }, 401, corsHeaders);
+        const body = await request.json();
+        const out = await createWorkerChatAgent(env).confirm(user, body);
+        return jsonRes(out.body, out.status, corsHeaders);
+      } catch (err) {
+        return jsonRes({ ok: false, error: sanitizeModelInfo(err.message) }, 500, corsHeaders);
+      }
+    }
+
+    if (request.method === 'POST' && (pathname === '/api/chat/session/reset' || pathname === '/api/humanizer/chat/session/reset')) {
+      try {
+        const user = await currentUser(env, request);
+        if (!user) return jsonRes({ ok: false, error: 'Please log in to use the assistant.' }, 401, corsHeaders);
+        const out = await createWorkerChatAgent(env).reset(user);
+        return jsonRes(out.body, out.status, corsHeaders);
+      } catch (err) {
+        return jsonRes({ ok: false, error: sanitizeModelInfo(err.message) }, 500, corsHeaders);
+      }
     }
 
     if (request.method === 'GET' && (pathname === '/api/me' || pathname === '/api/humanizer/me')) {
@@ -2574,7 +2677,7 @@ export default {
         credits.history.push({ at: new Date().toISOString(), delta: -RUN_COST, reason: 'auto-loop' });
         await env.DATA.put('credit:' + user.id, JSON.stringify(credits));
         charged = true;
-        const result = await autoLoopHumanize(text || '', mode || 'academic_turnitin', env, (p) => {
+        const result = await autoLoopHumanize(text || '', mode || 'balance', env, (p) => {
           job.phase = p.phase;
           job.done = p.done;
           job.total = p.total;
@@ -2650,7 +2753,7 @@ export default {
         const user = await currentUser(env, request);
         if (!user) return jsonRes({ error: 'Please log in to rewrite sentences.' }, 401, corsHeaders);
         const { sentence, contextBefore, contextAfter, mode } = await request.json();
-        const rewritten = await rehumanizeSentence(sentence, contextBefore, contextAfter, mode || 'academic_turnitin', env);
+        const rewritten = await rehumanizeSentence(sentence, contextBefore, contextAfter, mode || 'balance', env);
         return new Response(JSON.stringify({ rewritten }), {
           headers: { 'Content-Type': 'application/json', ...corsHeaders }
         });
@@ -2667,5 +2770,10 @@ export default {
 };
 `;
 
-fs.writeFileSync(path.join(__dirname, 'worker.js'), workerCode, 'utf8');
-console.log('worker.js generated successfully (' + workerCode.length + ' bytes)');
+const wrappedAgent = 'const __agentModule = { exports: {} };\n(function (module, exports) {\n'
+  + agentModuleSource
+  + '\n})(__agentModule, __agentModule.exports);\nconst createChatAgent = __agentModule.exports.createChatAgent;\n';
+const finalWorkerCode = workerCode.replace('/* __AGENT_MODULE__ */', () => wrappedAgent);
+
+fs.writeFileSync(path.join(__dirname, 'worker.js'), finalWorkerCode, 'utf8');
+console.log('worker.js generated successfully (' + finalWorkerCode.length + ' bytes)');

@@ -1061,6 +1061,17 @@ function getMimoCredentials() {
   return null;
 }
 
+function isLLMConfigured() {
+  try {
+    const mimo = getMimoCredentials();
+    if (mimo && mimo.apiKey) return true;
+    const creds = getCredentials();
+    return Boolean(creds && creds.apiKey);
+  } catch (e) {
+    return false;
+  }
+}
+
 // End of the current run's budget (ms). Set by autoLoopHumanize; 0 = none.
 let __runDeadlineAt = 0;
 
@@ -2228,6 +2239,7 @@ module.exports = {
   countSyllables,
   buildHumanizerPrompt: (text) => text,
   callLLM,
+  isLLMConfigured,
   getPurposeReadabilityInstruction,
   runPass1Rewrite,
   rehumanizeSentence,
