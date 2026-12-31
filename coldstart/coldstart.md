@@ -1,5 +1,37 @@
 # Coldstart - AI Humanizer Engine & Research
 
+## 2026-12-31 — v54: admin usage + logs, loop-waste audit fixes
+
+- **Status:** DONE, gates PASS, deployed Version `4249bfc4-8b0d-41b4-a0d0-e55a9eb2acba`, local + live smoke PASS, commit pushed to `main`.
+- **User ask:** read coldstart, check for a looping problem that wastes rewrites ("boncos"), add an admin-only log + usage feature, deploy, push, update coldstart.
+- **Loop audit (gsd-audit-fix, default severity medium, max 5):**
+
+| # | Finding | Severity | Classification |
+|---|---|---|---|
+| F-01 | `Scan & Humanize` stayed enabled during a run; a second click started a second paid auto-loop (2 charges, 2 full model runs) because `runAutoLoop` had no in-flight lock | high | auto-fixable — fixed |
+| F-02 | Worker `repairZeroGptSentences` called `callLLM` with no `env`, so the batched sentence-repair pass always failed in production ("No rewrite service is configured") | high | auto-fixable — fixed |
+| F-03 | Failed chunk could fire up to 3 extra calls (2 halves + a full retry) with no budget gate, and `pass1Retries` counted only 1 | medium | auto-fixable — fixed |
+| F-04 | Sentence-repair retry could fire a second call with no room left in the run budget | medium | auto-fixable — fixed |
+| F-05 | Pipeline still runs multiple guarded passes per run (pass 1 + batched repair + up to 3 optional passes). Each is already budget-gated and bounded to one round; no unbounded loop remains | — | note, no change |
+
+- **F-01:** `engine/index.html` adds `humanizeBusy`; `runAutoLoop` refuses a second run and disables Scan, Scan & Humanize, and Humanize until the run ends.
+- **F-02:** `repairZeroGptSentences(text, sentences, mode, env)` in `engine/humanizer.js` + `build_worker.js`; the auto-loop passes `env`, and both calls forward it to `callLLM`.
+- **F-03:** chunk retry adds `loops.pass1Retries += halves.length` for split calls, a full retry needs `timeLeft() > 20000` (else `Run budget reached before chunk retry`), and the count is removed from the outer catch.
+- **F-04:** the second sentence-repair call runs only when `__runDeadlineAt - Date.now() >= 15000`.
+- **Admin-only log + usage feature:**
+  - New helpers in `engine/store.js` and mirrored in `build_worker.js`: `recordUsage`, `listUsageLogs`, `usageSummary`; storage keys `log:<id>`, `log-idx` (cap 500), `usage:totals`, `usage:users` (KV-backed in Worker, JSON store locally).
+  - Logged events: `auto-loop` success/failure (words in/out, duration, real `loops.totalCalls`, failed chunks, credits charged/refunded, balance, error), `rehumanize`, `live-scan`, `chat` (assistant message, 1 call attempted). Logging failure never breaks a paid run.
+  - New admin routes (same gate as `/api/admin/overview`, 401 without key, 503 if not configured): `GET /api/admin/usage` (totals, per-user usage sorted by runs, 20 recent logs) and `GET /api/admin/logs?limit=&type=`. Both `/api/...` and `/api/humanizer/...` prefixes, server + Worker.
+  - Studio Admin modal gains a `Usage & Logs (admin only)` section: run totals, avg model calls per run, credits used, words in/out, failed chunks, chat/scans/sentence rewrites, top users, recent log list, and a Refresh button.
+  - VERSION_LOG v54 in `engine/store.js` + `build_worker.js` (public note scrubbed of model names).
+- **Tests:** added **Test 27** (admin routes + checkAdmin gate in server/builder/worker, `recordUsage`/`usageSummary`/`listUsageLogs` behavior with a fake store, in-flight lock, env passed to sentence repair, budgeted chunk retry, v54 in all artifacts). 27/27 PASS.
+- **Gates:** `node --check` clean; `node build_worker.js` (364,217 bytes); `npm run check:worker` PARITY ALL OK; `node engine/test.unit.js` **27/27 PASS**.
+- **Local smoke (`ADMIN_KEY=... node engine/server.js`):** `/api/admin/usage` and `/api/admin/logs` -> 401 with no key and with a wrong key; 200 with the key (empty totals `runs:0`, logs `[]`); version-log latest `v54`, public note has no model names.
+- **Deploy:** `npx --yes wrangler deploy` OK (wrangler 4.177.0, upload 338.27 KiB / gzip 82.44 KiB), Version `4249bfc4-8b0d-41b4-a0d0-e55a9eb2acba`.
+- **Live smoke:** `/api/humanizer/admin/usage` -> 401, `/api/humanizer/admin/logs` -> 401, `/api/humanizer/version-log` latest `v54` clean, `/api/humanizer/health` 200.
+- **Not verified:** admin usage UI not viewed in a browser; no live rewrite run (so `usage:totals` is still empty in prod until the next run). Existing prod KV data untouched.
+- **Next / open:** check the admin usage panel after the first live rewrite; primary provider key still reports insufficient balance (see v53), so live rewrites may fail until topped up (failures are now logged with `creditsRefunded`).
+
 ## 2026-12-30 - v53: Always-on detector checks, Scan then Humanize, detector bypass selector, floating AI assistant
 
 - **Status:** DONE, gates PASS, committed `0ded1da`, pushed `main`, deployed Version `3033e80c-5538-4c87-a5ac-80c869fce69b`, local + live smoke PASS.

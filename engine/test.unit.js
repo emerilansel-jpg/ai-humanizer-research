@@ -913,6 +913,72 @@ People are trading clicks for plain questions, so getting seen now depends on ho
     assert(!/academic_turnitin'/.test(serverSrc) && !/academic_turnitin'/.test(workerSrc.slice(workerSrc.lastIndexOf("mode || '"))), 'no stale academic_turnitin default remains');
   });
 
+  await test('Test 27: admin usage + logs and loop-waste fixes (v54)', async () => {
+    const root = path.join(__dirname, '..');
+    const store = require('./store.js');
+
+    // 1. Admin-only routes exist in server, builder and compiled worker.
+    for (const rel of ['engine/server.js', 'build_worker.js', 'worker.js']) {
+      const src = fs.readFileSync(path.join(root, rel), 'utf8');
+      assert(src.includes('/api/admin/usage'), `${rel} exposes the admin usage endpoint`);
+      assert(src.includes('/api/admin/logs'), `${rel} exposes the admin logs endpoint`);
+      assert(src.includes('recordUsage'), `${rel} records usage events`);
+      assert(src.includes('creditsRefunded'), `${rel} logs refunded credits on a failed run`);
+    }
+    for (const rel of ['engine/store.js', 'build_worker.js', 'worker.js']) {
+      const src = fs.readFileSync(path.join(root, rel), 'utf8');
+      assert(src.includes('function recordUsage'), `${rel} defines recordUsage`);
+      assert(src.includes('function listUsageLogs'), `${rel} defines listUsageLogs`);
+      assert(src.includes('function usageSummary'), `${rel} defines usageSummary`);
+    }
+    const serverSrc = fs.readFileSync(path.join(root, 'engine/server.js'), 'utf8');
+    const usageBlock = serverSrc.slice(serverSrc.indexOf("adminPath === '/api/admin/usage'") - 200);
+    assert(usageBlock.includes('checkAdmin(req)'), 'admin usage route is gated by checkAdmin');
+    const workerSrc = fs.readFileSync(path.join(root, 'worker.js'), 'utf8');
+    const workerUsage = workerSrc.slice(workerSrc.indexOf("pathname === '/api/admin/usage'") - 200);
+    assert(workerUsage.includes('checkAdmin(env, request)'), 'worker admin usage route is gated by checkAdmin');
+
+    // 2. recordUsage updates totals, per-user usage, and the log index.
+    const mem = new Map();
+    const fakeStore = {
+      async get(k, fb) { return mem.has(k) ? mem.get(k) : fb; },
+      async put(k, v) { mem.set(k, v); },
+      async del(k) { mem.delete(k); }
+    };
+    await store.recordUsage(fakeStore, { type: 'auto-loop', ok: true, userId: 'u1', email: 'u1@example.com', inputWords: 100, outputWords: 95, llmCalls: 3, creditsCharged: 10 });
+    await store.recordUsage(fakeStore, { type: 'auto-loop', ok: false, userId: 'u1', email: 'u1@example.com', inputWords: 50, llmCalls: 0, creditsCharged: 10, creditsRefunded: 10, error: 'failed' });
+    await store.recordUsage(fakeStore, { type: 'chat', ok: true, userId: 'u2', email: 'u2@example.com', llmCalls: 1 });
+    const summary = await store.usageSummary(fakeStore);
+    assert.strictEqual(summary.totals.runs, 2, 'two rewrite runs counted');
+    assert.strictEqual(summary.totals.okRuns, 1, 'ok runs counted');
+    assert.strictEqual(summary.totals.failedRuns, 1, 'failed runs counted');
+    assert.strictEqual(summary.totals.credits, 10, 'refunded credits are not counted as spent');
+    assert.strictEqual(summary.totals.llmCalls, 4, 'model calls summed');
+    assert.strictEqual(summary.totals.chatMessages, 1, 'chat messages counted');
+    assert.strictEqual(summary.users.length, 2, 'per-user usage tracked');
+    assert.strictEqual(summary.users[0].userId, 'u1', 'heavy user is listed first');
+    const logs = await store.listUsageLogs(fakeStore, 10, 'auto-loop');
+    assert.strictEqual(logs.length, 2, 'log list filters by type and stays newest-first');
+    assert(logs[0].ok === false && logs[0].error === 'failed', 'failed run is logged with its error');
+
+    // 3. Loop-waste fixes: in-flight lock, env passed to sentence repair, budgeted retries.
+    const html = fs.readFileSync(path.join(root, 'engine/index.html'), 'utf8');
+    assert(html.includes('var humanizeBusy = false;') && html.includes('if (humanizeBusy)'), 'studio locks a second paid rewrite while one is running');
+    assert(html.includes('adminUsage') && html.includes('adminLogs') && html.includes('loadAdminUsage'), 'admin panel renders usage and logs');
+    for (const rel of ['engine/humanizer.js', 'build_worker.js', 'worker.js']) {
+      const src = fs.readFileSync(path.join(root, rel), 'utf8');
+      assert(src.includes("repairZeroGptSentences(text, batch, mode, env)"), `${rel} passes env to the sentence repair (worker had no keys before)`);
+      assert(/repairZeroGptSentences\(text, sentences, mode = 'universal', env = \{\}\)/.test(src), `${rel} repair accepts env`);
+      assert(src.includes('Run budget reached before chunk retry'), `${rel} does not start a chunk retry without budget`);
+      assert(src.includes('loops.pass1Retries += halves.length'), `${rel} counts every split retry call`);
+    }
+    // 4. Version log v54 in store, builder, and compiled worker.
+    for (const rel of ['engine/store.js', 'build_worker.js', 'worker.js']) {
+      assert(/version: 'v54'/.test(fs.readFileSync(path.join(root, rel), 'utf8')), `${rel} carries VERSION_LOG v54`);
+    }
+    assert(!/mimo|pesatrouter|xiaomimimo/i.test(JSON.parse(JSON.stringify(store.publicVersionLog(store.VERSION_LOG))).filter(v => v.version === 'v54')[0].note), 'v54 public note has no model names');
+  });
+
   console.log('\nALL DETERMINISTIC UNIT TESTS PASSED.');
 })().catch(err => {
   console.error(err);

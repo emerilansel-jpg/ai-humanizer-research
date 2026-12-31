@@ -32,7 +32,10 @@ const {
   createCoupon,
   adminConfig,
   safeEqualStr,
-  getModelInfo
+  getModelInfo,
+  recordUsage,
+  listUsageLogs,
+  usageSummary
 } = require('./store.js');
 
 const PORT = 3000;
@@ -285,6 +288,28 @@ const server = http.createServer(async (req, res) => {
     return json(res, 200, { coupons: await listCoupons(store) });
   }
 
+  // ---- Admin: usage totals and usage logs (admin only) ----
+  {
+    const adminPath = String(req.url || '').split('?')[0];
+    const adminQuery = new URL(req.url || '/', 'http://localhost').searchParams;
+    if (req.method === 'GET' && (adminPath === '/api/admin/usage' || adminPath === '/api/humanizer/admin/usage')) {
+      const gate = await checkAdmin(req);
+      if (!gate.ok) return json(res, gate.status, { error: gate.error });
+      const summary = await usageSummary(store);
+      const recent = await listUsageLogs(store, 20, '');
+      return json(res, 200, { totals: summary.totals, users: summary.users, recent });
+    }
+    if (req.method === 'GET' && (adminPath === '/api/admin/logs' || adminPath === '/api/humanizer/admin/logs')) {
+      const gate = await checkAdmin(req);
+      if (!gate.ok) return json(res, gate.status, { error: gate.error });
+      const limit = adminQuery.get('limit') || '100';
+      const typeFilter = (adminQuery.get('type') || '').toLowerCase();
+      const logs = await listUsageLogs(store, limit, typeFilter);
+      const idx = (await store.get('log-idx', [])) || [];
+      return json(res, 200, { logs, total: idx.length });
+    }
+  }
+
   if (req.method === 'POST' && (req.url === '/api/admin/coupons' || req.url === '/api/humanizer/admin/coupons')) {
     const gate = await checkAdmin(req);
     if (!gate.ok) return json(res, gate.status, { error: gate.error });
@@ -378,6 +403,9 @@ const server = http.createServer(async (req, res) => {
       if (!user) return json(res, 401, { ok: false, error: 'Please log in to use the assistant.' });
       const body = JSON.parse((await readBody(req)) || '{}');
       const out = await chatAgent.message(user, body);
+      try {
+        await recordUsage(store, { type: 'chat', ok: out.status === 200, userId: user.id, email: user.email, llmCalls: out.status === 200 || out.status === 502 ? 1 : 0, error: out.status === 200 ? null : ((out.body && out.body.error) || null) });
+      } catch (e) {}
       return json(res, out.status, out.body);
     } catch (err) {
       return json(res, 500, { ok: false, error: sanitizeModelInfo(err.message) });
@@ -427,8 +455,13 @@ const server = http.createServer(async (req, res) => {
     let id = null;
     let user = null;
     let charged = false;
+    const runStartedAt = Date.now();
+    let runMode = 'balance';
+    let runInputText = '';
     try {
       const { text, mode, jobId } = JSON.parse((await readBody(req)) || '{}');
+      runMode = mode || 'balance';
+      runInputText = text || '';
       id = typeof jobId === 'string' && jobId ? jobId : 'job_' + Date.now();
 
       // Beta access: auto-loop requires a logged-in account and charges credits.
@@ -457,6 +490,18 @@ const server = http.createServer(async (req, res) => {
       }, { timeBudgetMs: 240000 });
       job.doneFlag = true;
       const creditsAfter = await ensureCredits(store, user.id);
+      // Admin usage log: one record per paid run with its real call count.
+      try {
+        const lc = result.loops || {};
+        const wc = (s) => String(s || '').trim().split(/\s+/).filter(Boolean).length;
+        await recordUsage(store, {
+          type: 'auto-loop', ok: true, userId: user.id, email: user.email, mode: runMode,
+          inputWords: wc(runInputText), outputWords: wc(result.rewritten),
+          durationMs: Date.now() - runStartedAt, llmCalls: Number(lc.totalCalls) || 0,
+          failedChunks: Number(lc.failedChunks) || 0, loops: lc,
+          creditsCharged: RUN_COST, creditBalance: creditsAfter.balance
+        });
+      } catch (e) {}
       return json(res, 200, Object.assign({}, result, { credits: creditsAfter.balance }));
     } catch (err) {
       const safeMessage = sanitizeModelInfo(err.message);
@@ -469,6 +514,17 @@ const server = http.createServer(async (req, res) => {
           c.balance += RUN_COST;
           c.history.push({ at: new Date().toISOString(), delta: RUN_COST, reason: 'auto-loop refund (failed run)' });
           await store.put('credit:' + user.id, c);
+        }
+      } catch (e) {}
+      try {
+        if (user) {
+          await recordUsage(store, {
+            type: 'auto-loop', ok: false, userId: user.id, email: user.email, mode: runMode,
+            inputWords: String(runInputText || '').trim().split(/\s+/).filter(Boolean).length,
+            durationMs: Date.now() - runStartedAt, llmCalls: 0,
+            creditsCharged: charged ? RUN_COST : 0, creditsRefunded: charged ? RUN_COST : 0,
+            error: safeMessage
+          });
         }
       } catch (e) {}
       return json(res, 500, { error: safeMessage, code: err.code || null, detail: err.detail ? sanitizeModelInfo(err.detail) : null });
@@ -497,6 +553,9 @@ const server = http.createServer(async (req, res) => {
       if (!user) return json(res, 401, { error: 'Please log in to use live scans.' });
       const { text } = JSON.parse((await readBody(req)) || '{}');
       const liveData = await scanTurnitinLive(text || '');
+      try {
+        if (user) await recordUsage(store, { type: 'live-scan', ok: !liveData.scanFailed, userId: user.id, email: user.email, inputWords: String(text || '').trim().split(/\s+/).filter(Boolean).length, llmCalls: 0 });
+      } catch (e) {}
       return json(res, 200, { liveData });
     } catch (err) {
       return json(res, 500, { error: sanitizeModelInfo(err.message) });
@@ -509,6 +568,9 @@ const server = http.createServer(async (req, res) => {
       if (!user) return json(res, 401, { error: 'Please log in to rewrite sentences.' });
       const { sentence, contextBefore, contextAfter, mode } = JSON.parse((await readBody(req)) || '{}');
       const rewritten = await rehumanizeSentence(sentence, contextBefore, contextAfter, mode || 'balance');
+      try {
+        await recordUsage(store, { type: 'rehumanize', ok: true, userId: user.id, email: user.email, llmCalls: 1, inputWords: String(sentence || '').trim().split(/\s+/).filter(Boolean).length });
+      } catch (e) {}
       return json(res, 200, { rewritten });
     } catch (err) {
       return json(res, 500, { error: sanitizeModelInfo(err.message) });

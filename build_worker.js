@@ -1165,14 +1165,17 @@ function parseSentenceReplacements(raw, expected) {
 // One bounded call that rewrites the sentences the live scan flagged. Returns
 // the patched text plus how many sentences were replaced. A flagged sentence
 // that no longer matches the text is skipped, never guessed at.
-async function repairZeroGptSentences(text, sentences, mode = 'universal') {
+async function repairZeroGptSentences(text, sentences, mode = 'universal', env = {}) {
   const list = sentences.map((s, i) => (i + 1) + '. ' + s).join('\\n');
   const systemPrompt = 'You are a line editor. You replace sentences that a detector flagged as machine-written.' + EXTRA_RULES;
   const userPrompt = 'A detector flagged these sentences as AI-written:\\n\\n' + list + '\\n\\nRewrite each one so it reads like a person typed it.\\nRULES:\\n- Same meaning, same facts. Copy every number, name and unit exactly.\\n- One replacement per sentence, same order. Never merge, split or add.\\n- Plain everyday words and active verbs. Natural contractions (it\\'s, don\\'t).\\n- No em-dashes. No stock openers (Moreover, Furthermore, Additionally). No \\'not only X, but also Y\\'.\\n- Change the shape: use a short statement, a question, or a comma-chained clause instead of the original pattern.\\n\\nReturn ONLY a JSON array of strings, one per sentence:\\n["first replacement", "second replacement"]';
   // One retry on a malformed reply: a batch of 6 is harder to keep in shape
   // than a single line, and two calls still beats one call per sentence.
-  let parsed = parseSentenceReplacements(await callLLM(systemPrompt, userPrompt, 0.8, 0.2), sentences.length);
-  if (!parsed) parsed = parseSentenceReplacements(await callLLM(systemPrompt, userPrompt, 0.7, 0.2), sentences.length);
+  let parsed = parseSentenceReplacements(await callLLM(systemPrompt, userPrompt, 0.8, 0.2, env), sentences.length);
+  // Only retry the batch when the run budget still has room for another call.
+  if (!parsed && !(__runDeadlineAt && __runDeadlineAt - Date.now() < 15000)) {
+    parsed = parseSentenceReplacements(await callLLM(systemPrompt, userPrompt, 0.7, 0.2, env), sentences.length);
+  }
   if (!parsed) return { text, replaced: 0, requested: sentences.length, reason: 'unparseable reply' };
   let out = text;
   let replaced = 0;
@@ -1644,7 +1647,6 @@ async function autoLoopHumanize(rawInput, mode = 'universal', env = {}, onProgre
         try {
           return cleanFormattingOnly(await runPass1Rewrite(chunk, mode, env, purpose, readability));
         } catch (err1) {
-          loops.pass1Retries++;
           // A same-size retry hits the same wall: a 300-word call from the
           // Worker measured 37-90 s, while a 45-word call answered in 4 s.
           // Halve the chunk instead, and only fall back to a full retry when
@@ -1654,9 +1656,14 @@ async function autoLoopHumanize(rawInput, mode = 'universal', env = {}, onProgre
             const chunkWords = chunk.trim().split(/\\s+/).filter(Boolean).length;
             const halves = splitBlocksForRewrite([chunk], Math.max(80, Math.floor(chunkWords / 2)));
             if (halves.length > 1 && timeLeft() > 25000) {
+              // Count every retry call that really goes out, not just one.
+              loops.pass1Retries += halves.length;
               const parts = await Promise.all(halves.map(h => runPass1Rewrite(h, mode, env, purpose, readability)));
               return cleanFormattingOnly(parts.join('\\n\\n'));
             }
+            // Never start a full-chunk retry without budget for it.
+            if (timeLeft() <= 20000) throw new Error('Run budget reached before chunk retry');
+            loops.pass1Retries++;
             return cleanFormattingOnly(await runPass1Rewrite(chunk, mode, env, purpose, readability));
           } catch (err2) {
             // Count the block that stayed unrewritten; the report must show it.
@@ -1765,7 +1772,7 @@ async function autoLoopHumanize(rawInput, mode = 'universal', env = {}, onProgre
     zeroGptRepair.before = zeroGptScanResult && !zeroGptScanResult.scanFailed ? Math.round(Number(zeroGptScanResult.fakePercentage)) : null;
     report('fix', 0, batch.length);
     try {
-      const cand = await repairZeroGptSentences(text, batch, mode);
+      const cand = await repairZeroGptSentences(text, batch, mode, env);
       const verdict = assessZeroGptRepair(text, currentText, cand.text);
       if (verdict.applied && cand.replaced > 0) {
         currentText = cleanFormattingOnly(cand.text);
@@ -2019,7 +2026,8 @@ const VERSION_LOG = [
   { version: 'v50', date: '2026-12-21', note: 'Beta access: standalone login and register pages, one-time per-user coupon redemption with admin coupon creation, bug-report and feature-request intake, and admin-only model details (public version log and error messages no longer expose the rewrite model).' },
   { version: 'v51', date: '2026-12-28', note: 'Cleaner, simpler interface: new public home page, login-protected studio, and an account dashboard for credits, coupons, history, and feedback.' },
   { version: 'v52', date: '2026-12-28', note: 'Dark mode by default across the home page, login, studio, and dashboard, with a one-click light-mode toggle saved per browser.' },
-  { version: 'v53', date: '2026-12-30', note: 'Clearer studio flow and AI assistant: all 10 detector checks shown at once, two-step Scan then Humanize with a one-click Scan & Humanize shortcut, a plain Detector to bypass selector instead of Writing style, and a floating AI assistant (bottom right) for questions, bug reports, and feature requests with confirmation before sending.' }
+  { version: 'v53', date: '2026-12-30', note: 'Clearer studio flow and AI assistant: all 10 detector checks shown at once, two-step Scan then Humanize with a one-click Scan & Humanize shortcut, a plain Detector to bypass selector instead of Writing style, and a floating AI assistant (bottom right) for questions, bug reports, and feature requests with confirmation before sending.' },
+  { version: 'v54', date: '2026-12-31', note: 'Admin-only usage and logs: every rewrite, sentence rewrite, live scan, and assistant chat writes a log entry with call count, word count, duration, credits, and result; admins see totals, per-user usage, and the recent log. Double-click protection stops two paid rewrites from running at once.' }
 ];
 // Beta coupon codes. Redemption is tracked per user and per code (maxUses).
 const COUPONS = {
@@ -2263,6 +2271,101 @@ async function addCredits(env, userId, amount, reason) {
 }
 function publicUser(u) { return u ? { id: u.id, email: u.email, createdAt: u.createdAt } : null; }
 
+// ----- Admin usage + logs (KV-backed, admin endpoints only) -----
+const LOG_MAX = 500;
+function wordCountText(s) {
+  return String(s || '').trim().split(/\\s+/).filter(Boolean).length;
+}
+function blankTotals() {
+  return { runs: 0, okRuns: 0, failedRuns: 0, llmCalls: 0, inputWords: 0, outputWords: 0, credits: 0, failedChunks: 0, chatMessages: 0, liveScans: 0, sentenceRewrites: 0, lastAt: null };
+}
+function blankUserUsage(userId, email) {
+  return { userId, email: email || null, runs: 0, failedRuns: 0, llmCalls: 0, inputWords: 0, outputWords: 0, credits: 0, chatMessages: 0, liveScans: 0, sentenceRewrites: 0, lastAt: null };
+}
+// Append one usage log record and update totals + per-user usage. Never
+// throws into the caller: a logging failure must not break a paid run.
+async function recordUsage(env, entry) {
+  try {
+    if (!env.DATA) return null;
+    const id = 'l_' + randomToken(6);
+    const at = new Date().toISOString();
+    const rec = Object.assign({ id, at }, entry || {});
+    const idx = (await env.DATA.get('log-idx', 'json')) || [];
+    idx.push(id);
+    if (idx.length > LOG_MAX) idx.splice(0, idx.length - LOG_MAX);
+    await env.DATA.put('log:' + id, JSON.stringify(rec));
+    await env.DATA.put('log-idx', JSON.stringify(idx));
+
+    const totals = Object.assign(blankTotals(), (await env.DATA.get('usage:totals', 'json')) || {});
+    const calls = Number(rec.llmCalls) || 0;
+    const inW = Number(rec.inputWords) || 0;
+    const outW = Number(rec.outputWords) || 0;
+    const credit = (Number(rec.creditsCharged) || 0) - (Number(rec.creditsRefunded) || 0);
+    totals.llmCalls += calls;
+    if (rec.type === 'auto-loop') {
+      totals.runs++;
+      if (rec.ok) totals.okRuns++; else totals.failedRuns++;
+      totals.inputWords += inW;
+      totals.outputWords += outW;
+      totals.credits += credit;
+      totals.failedChunks += Number(rec.failedChunks) || 0;
+    } else if (rec.type === 'chat') {
+      totals.chatMessages++;
+      if (!rec.ok) totals.failedRuns++;
+    } else if (rec.type === 'live-scan') {
+      totals.liveScans++;
+    } else if (rec.type === 'rehumanize') {
+      totals.sentenceRewrites++;
+    }
+    totals.lastAt = at;
+    await env.DATA.put('usage:totals', JSON.stringify(totals));
+
+    if (rec.userId) {
+      const users = (await env.DATA.get('usage:users', 'json')) || {};
+      const u = Object.assign(blankUserUsage(rec.userId, rec.email), users[rec.userId] || {});
+      if (rec.email) u.email = rec.email;
+      u.llmCalls += calls;
+      if (rec.type === 'auto-loop') {
+        u.runs++;
+        if (!rec.ok) u.failedRuns++;
+        u.inputWords += inW;
+        u.outputWords += outW;
+        u.credits += credit;
+      } else if (rec.type === 'chat') {
+        u.chatMessages++;
+      } else if (rec.type === 'live-scan') {
+        u.liveScans++;
+      } else if (rec.type === 'rehumanize') {
+        u.sentenceRewrites++;
+      }
+      u.lastAt = at;
+      users[rec.userId] = u;
+      await env.DATA.put('usage:users', JSON.stringify(users));
+    }
+    return rec;
+  } catch (e) {
+    return null;
+  }
+}
+async function listUsageLogs(env, limit, typeFilter) {
+  const max = Math.min(Math.max(parseInt(limit, 10) || 100, 1), 200);
+  const idx = (env.DATA && await env.DATA.get('log-idx', 'json')) || [];
+  const out = [];
+  for (const id of idx.slice(-max).reverse()) {
+    const r = await env.DATA.get('log:' + id, 'json');
+    if (!r) continue;
+    if (typeFilter && r.type !== typeFilter) continue;
+    out.push(r);
+  }
+  return out;
+}
+async function usageSummary(env) {
+  const totals = Object.assign(blankTotals(), (env.DATA && await env.DATA.get('usage:totals', 'json')) || {});
+  const usersMap = (env.DATA && await env.DATA.get('usage:users', 'json')) || {};
+  const users = Object.keys(usersMap).map(k => usersMap[k]).sort((a, b) => (b.runs || 0) - (a.runs || 0));
+  return { totals, users };
+}
+
 function jsonRes(obj, status, extraHeaders) {
   return new Response(JSON.stringify(obj), {
     status: status || 200,
@@ -2471,6 +2574,9 @@ export default {
         if (!user) return jsonRes({ ok: false, error: 'Please log in to use the assistant.' }, 401, corsHeaders);
         const body = await request.json();
         const out = await createWorkerChatAgent(env).message(user, body);
+        try {
+          await recordUsage(env, { type: 'chat', ok: out.status === 200, userId: user.id, email: user.email, llmCalls: out.status === 200 || out.status === 502 ? 1 : 0, error: out.status === 200 ? null : ((out.body && out.body.error) || null) });
+        } catch (e) {}
         return jsonRes(out.body, out.status, corsHeaders);
       } catch (err) {
         return jsonRes({ ok: false, error: sanitizeModelInfo(err.message) }, 500, corsHeaders);
@@ -2556,6 +2662,25 @@ export default {
       const gate = await checkAdmin(env, request);
       if (!gate.ok) return jsonRes({ error: gate.error }, gate.status, corsHeaders);
       return jsonRes({ coupons: await listCoupons(env) }, 200, corsHeaders);
+    }
+
+    // ---- Admin: usage totals and usage logs (admin only) ----
+    if (request.method === 'GET' && (pathname === '/api/admin/usage' || pathname === '/api/humanizer/admin/usage')) {
+      const gate = await checkAdmin(env, request);
+      if (!gate.ok) return jsonRes({ error: gate.error }, gate.status, corsHeaders);
+      const summary = await usageSummary(env);
+      const recent = await listUsageLogs(env, 20, '');
+      return jsonRes({ totals: summary.totals, users: summary.users, recent }, 200, corsHeaders);
+    }
+
+    if (request.method === 'GET' && (pathname === '/api/admin/logs' || pathname === '/api/humanizer/admin/logs')) {
+      const gate = await checkAdmin(env, request);
+      if (!gate.ok) return jsonRes({ error: gate.error }, gate.status, corsHeaders);
+      const limit = url.searchParams.get('limit') || '100';
+      const typeFilter = (url.searchParams.get('type') || '').toLowerCase();
+      const logs = await listUsageLogs(env, limit, typeFilter);
+      const idx = (env.DATA && await env.DATA.get('log-idx', 'json')) || [];
+      return jsonRes({ logs, total: idx.length }, 200, corsHeaders);
     }
 
     if (request.method === 'POST' && (pathname === '/api/admin/coupons' || pathname === '/api/humanizer/admin/coupons')) {
@@ -2655,10 +2780,15 @@ export default {
       let job = null;
       let user = null;
       let charged = false;
+      const runStartedAt = Date.now();
+      let runMode = 'balance';
+      let runInputText = '';
       try {
         const body = await request.json();
         const text = body.text;
         const mode = body.mode;
+        runMode = mode || 'balance';
+        runInputText = text || '';
         const purpose = typeof body.purpose === 'string' ? body.purpose : 'general';
         const readability = typeof body.readability === 'string' ? body.readability : 'standard';
         const jobId = typeof body.jobId === 'string' && body.jobId ? body.jobId : 'job_' + Date.now();
@@ -2684,6 +2814,17 @@ export default {
         }, { purpose, readability, timeBudgetMs: 240000 });
         job.doneFlag = true;
         const creditsAfter = await ensureCredits(env, user.id);
+        // Admin usage log: one record per paid run with its real call count.
+        try {
+          const lc = result.loops || {};
+          await recordUsage(env, {
+            type: 'auto-loop', ok: true, userId: user.id, email: user.email, mode: runMode,
+            inputWords: wordCountText(runInputText), outputWords: wordCountText(result.rewritten),
+            durationMs: Date.now() - runStartedAt, llmCalls: Number(lc.totalCalls) || 0,
+            failedChunks: Number(lc.failedChunks) || 0, loops: lc,
+            creditsCharged: RUN_COST, creditBalance: creditsAfter.balance
+          });
+        } catch (e) {}
         return new Response(JSON.stringify(Object.assign({}, result, { credits: creditsAfter.balance })), {
           headers: { 'Content-Type': 'application/json', ...corsHeaders }
         });
@@ -2697,6 +2838,16 @@ export default {
             c.balance += RUN_COST;
             c.history.push({ at: new Date().toISOString(), delta: RUN_COST, reason: 'auto-loop refund (failed run)' });
             await env.DATA.put('credit:' + user.id, JSON.stringify(c));
+          }
+        } catch (e) {}
+        try {
+          if (user) {
+            await recordUsage(env, {
+              type: 'auto-loop', ok: false, userId: user.id, email: user.email, mode: runMode,
+              inputWords: wordCountText(runInputText), durationMs: Date.now() - runStartedAt, llmCalls: 0,
+              creditsCharged: charged ? RUN_COST : 0, creditsRefunded: charged ? RUN_COST : 0,
+              error: safeMessage
+            });
           }
         } catch (e) {}
         return new Response(JSON.stringify({ error: safeMessage, code: err.code || null, detail: err.detail ? sanitizeModelInfo(err.detail) : null }), {
@@ -2736,6 +2887,9 @@ export default {
         if (!user) return jsonRes({ error: 'Please log in to use live scans.' }, 401, corsHeaders);
         const { text } = await request.json();
         const liveData = await scanTurnitinLive(text || '');
+        try {
+          await recordUsage(env, { type: 'live-scan', ok: !liveData.scanFailed, userId: user.id, email: user.email, inputWords: wordCountText(text), llmCalls: 0 });
+        } catch (e) {}
         return new Response(JSON.stringify({ liveData }), {
           headers: { 'Content-Type': 'application/json', ...corsHeaders }
         });
@@ -2754,6 +2908,9 @@ export default {
         if (!user) return jsonRes({ error: 'Please log in to rewrite sentences.' }, 401, corsHeaders);
         const { sentence, contextBefore, contextAfter, mode } = await request.json();
         const rewritten = await rehumanizeSentence(sentence, contextBefore, contextAfter, mode || 'balance', env);
+        try {
+          await recordUsage(env, { type: 'rehumanize', ok: true, userId: user.id, email: user.email, llmCalls: 1, inputWords: wordCountText(sentence) });
+        } catch (e) {}
         return new Response(JSON.stringify({ rewritten }), {
           headers: { 'Content-Type': 'application/json', ...corsHeaders }
         });

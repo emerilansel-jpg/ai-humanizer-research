@@ -1494,14 +1494,17 @@ function parseSentenceReplacements(raw, expected) {
 // One bounded call that rewrites the sentences the live scan flagged. Returns
 // the patched text plus how many sentences were replaced. A flagged sentence
 // that no longer matches the text is skipped, never guessed at.
-async function repairZeroGptSentences(text, sentences, mode = 'universal') {
+async function repairZeroGptSentences(text, sentences, mode = 'universal', env = {}) {
   const list = sentences.map((s, i) => (i + 1) + '. ' + s).join('\n');
   const systemPrompt = 'You are a line editor. You replace sentences that a detector flagged as machine-written.' + EXTRA_RULES;
   const userPrompt = `A detector flagged these sentences as AI-written:\n\n${list}\n\nRewrite each one so it reads like a person typed it.\nRULES:\n- Same meaning, same facts. Copy every number, name and unit exactly.\n- One replacement per sentence, same order. Never merge, split or add.\n- Plain everyday words and active verbs. Natural contractions (it's, don't).\n- No em-dashes. No stock openers (Moreover, Furthermore, Additionally). No 'not only X, but also Y'.\n- Change the shape: use a short statement, a question, or a comma-chained clause instead of the original pattern.\n\nReturn ONLY a JSON array of strings, one per sentence:\n["first replacement", "second replacement"]`;
   // One retry on a malformed reply: a batch of 6 is harder to keep in shape
   // than a single line, and two calls still beats one call per sentence.
-  let parsed = parseSentenceReplacements(await callLLM(systemPrompt, userPrompt, 0.8, 0.2), sentences.length);
-  if (!parsed) parsed = parseSentenceReplacements(await callLLM(systemPrompt, userPrompt, 0.7, 0.2), sentences.length);
+  let parsed = parseSentenceReplacements(await callLLM(systemPrompt, userPrompt, 0.8, 0.2, env), sentences.length);
+  // Only retry the batch when the run budget still has room for another call.
+  if (!parsed && !(__runDeadlineAt && __runDeadlineAt - Date.now() < 15000)) {
+    parsed = parseSentenceReplacements(await callLLM(systemPrompt, userPrompt, 0.7, 0.2, env), sentences.length);
+  }
   if (!parsed) return { text, replaced: 0, requested: sentences.length, reason: 'unparseable reply' };
   let out = text;
   let replaced = 0;
@@ -1867,7 +1870,6 @@ async function autoLoopHumanize(rawInput, mode = 'universal', onProgress, option
         try {
           return cleanFormattingOnly(await runPass1Rewrite(chunk, mode, purpose, readability));
         } catch (err1) {
-          loops.pass1Retries++;
           // A same-size retry hits the same wall: a 300-word call from the
           // Worker measured 37-90 s, while a 45-word call answered in 4 s.
           // Halve the chunk instead, and only fall back to a full retry when
@@ -1877,9 +1879,14 @@ async function autoLoopHumanize(rawInput, mode = 'universal', onProgress, option
             const chunkWords = chunk.trim().split(/\s+/).filter(Boolean).length;
             const halves = splitBlocksForRewrite([chunk], Math.max(80, Math.floor(chunkWords / 2)));
             if (halves.length > 1 && timeLeft() > 25000) {
+              // Count every retry call that really goes out, not just one.
+              loops.pass1Retries += halves.length;
               const parts = await Promise.all(halves.map(h => runPass1Rewrite(h, mode, purpose, readability)));
               return cleanFormattingOnly(parts.join('\n\n'));
             }
+            // Never start a full-chunk retry without budget for it.
+            if (timeLeft() <= 20000) throw new Error('Run budget reached before chunk retry');
+            loops.pass1Retries++;
             return cleanFormattingOnly(await runPass1Rewrite(chunk, mode, purpose, readability));
           } catch (err2) {
             // Keep the original block rather than dropping content. Count it:
@@ -1991,7 +1998,7 @@ async function autoLoopHumanize(rawInput, mode = 'universal', onProgress, option
     zeroGptRepair.before = zeroGptScanResult && !zeroGptScanResult.scanFailed ? Math.round(Number(zeroGptScanResult.fakePercentage)) : null;
     report('fix', 0, batch.length);
     try {
-      const cand = await repairZeroGptSentences(text, batch, mode);
+      const cand = await repairZeroGptSentences(text, batch, mode, env);
       const verdict = assessZeroGptRepair(text, currentText, cand.text);
       if (verdict.applied && cand.replaced > 0) {
         currentText = cleanFormattingOnly(cand.text);

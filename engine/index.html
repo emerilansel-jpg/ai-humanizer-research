@@ -295,6 +295,15 @@
           <div id="adminModel"></div>
         </div>
         <div class="admin-section">
+          <h4>Usage &amp; Logs (admin only)</h4>
+          <div id="adminUsage"></div>
+          <div style="display:flex; gap:8px; margin-top:8px;">
+            <button type="button" class="btn btn-secondary btn-sm" onclick="loadAdminUsage()">Refresh usage</button>
+          </div>
+          <h4 style="margin-top:12px;">Recent log</h4>
+          <div id="adminLogs"></div>
+        </div>
+        <div class="admin-section">
           <h4>Coupons</h4>
           <div id="adminCoupons"></div>
           <div class="admin-grid">
@@ -698,13 +707,31 @@
       }
     }
 
+    // One paid rewrite at a time. A double click used to start two full
+    // auto-loop runs (two charges, double model calls).
+    var humanizeBusy = false;
+
     async function runScanAndHumanize() {
-      var ok = await runScanOriginal();
+      if (humanizeBusy) return;
+      humanizeBusy = true;
+      var ok = false;
+      try { ok = await runScanOriginal(); } finally { humanizeBusy = false; }
       if (!ok) return;
       await runAutoLoop();
     }
 
     async function runAutoLoop() {
+      if (humanizeBusy) {
+        setStatus('A rewrite is already running - please wait', '');
+        return;
+      }
+      humanizeBusy = true;
+      var btn = document.getElementById('btnAutoLoop');
+      var btnCombo = document.getElementById('btnScanAndHumanize');
+      var btnScan = document.getElementById('btnScanOriginal');
+      if (btnCombo) btnCombo.disabled = true;
+      if (btnScan) btnScan.disabled = true;
+      try {
       var text = document.getElementById('inputText').value;
       var mode = document.getElementById('mode').value;
       if (!text.trim()) {
@@ -716,7 +743,6 @@
         if (!scanned) return;
       }
 
-      var btn = document.getElementById('btnAutoLoop');
       btn.disabled = true;
       btn.textContent = 'Humanizing...';
       setStatus('Starting rewrite...', '');
@@ -821,6 +847,11 @@
         if (pollTimer) clearInterval(pollTimer);
         btn.disabled = false;
         btn.textContent = 'Humanize';
+      }
+      } finally {
+        humanizeBusy = false;
+        if (btnCombo) btnCombo.disabled = false;
+        if (btnScan) btnScan.disabled = false;
       }
     }
 
@@ -1075,6 +1106,49 @@
       }).join('');
       document.getElementById('adminReports').innerHTML = reports || '<div class="admin-row">No reports yet.</div>';
     }
+    function renderUsage(data, logsData) {
+      var t = data.totals || {};
+      var avgCalls = t.runs ? (Number(t.llmCalls || 0) / t.runs).toFixed(1) : '0';
+      var summary = '<div class="admin-row"><b>' + escHtml(t.runs || 0) + '</b> rewrite runs (' +
+        escHtml(t.okRuns || 0) + ' ok, ' + escHtml(t.failedRuns || 0) + ' failed) · ' +
+        escHtml(t.llmCalls || 0) + ' model calls · avg ' + escHtml(avgCalls) + ' calls/run</div>' +
+        '<div class="admin-row">' + escHtml(t.credits || 0) + ' credits used · ' +
+        escHtml(t.inputWords || 0) + ' words in / ' + escHtml(t.outputWords || 0) + ' words out · ' +
+        escHtml(t.failedChunks || 0) + ' chunks left unrewritten</div>' +
+        '<div class="admin-row">' + escHtml(t.chatMessages || 0) + ' assistant messages · ' +
+        escHtml(t.liveScans || 0) + ' live scans · ' + escHtml(t.sentenceRewrites || 0) + ' sentence rewrites' +
+        (t.lastAt ? ' · last ' + escHtml(t.lastAt) : '') + '</div>';
+      var users = (data.users || []).slice(0, 20).map(function(u) {
+        return '<div class="admin-row"><b>' + escHtml(u.email || u.userId) + '</b> — ' +
+          escHtml(u.runs || 0) + ' runs, ' + escHtml(u.llmCalls || 0) + ' calls, ' +
+          escHtml(u.credits || 0) + ' credits, ' + escHtml(u.inputWords || 0) + ' words' +
+          '<div class="meta">last ' + escHtml(u.lastAt || '') + '</div></div>';
+      }).join('');
+      document.getElementById('adminUsage').innerHTML = summary + (users ? '<h4 style="margin-top:10px;">Per-user usage</h4>' + users : '');
+
+      var logs = ((logsData && logsData.logs) || []).map(function(l) {
+        var detail = l.type + (l.ok === false ? ' FAILED' : '') +
+          (l.llmCalls ? ' · ' + l.llmCalls + ' calls' : '') +
+          (l.inputWords ? ' · ' + l.inputWords + ' words' : '') +
+          (typeof l.durationMs === 'number' ? ' · ' + l.durationMs + ' ms' : '') +
+          (l.creditsCharged ? ' · ' + l.creditsCharged + ' credits' : '') +
+          (l.mode ? ' · ' + l.mode : '');
+        return '<div class="admin-row"><span class="tag tag-coupon">' + escHtml(l.type || 'event') + '</span> ' +
+          escHtml(l.email || 'guest') +
+          '<div class="meta">' + escHtml(l.at || '') + ' · ' + escHtml(detail) + '</div>' +
+          (l.error ? '<div class="meta">' + escHtml(l.error) + '</div>' : '') + '</div>';
+      }).join('');
+      document.getElementById('adminLogs').innerHTML = logs || '<div class="admin-row">No log entries yet.</div>';
+    }
+    async function loadAdminUsage() {
+      var u = await adminApi('/admin/usage');
+      var l = await adminApi('/admin/logs?limit=50');
+      if (!u.ok) {
+        document.getElementById('adminUsage').innerHTML = '<div class="admin-row">' + escHtml((u.data && u.data.error) || 'Usage unavailable') + '</div>';
+        return;
+      }
+      renderUsage(u.data, l.ok ? l.data : { logs: [] });
+    }
     async function unlockAdmin() {
       var input = document.getElementById('adminKeyInput');
       var st = document.getElementById('adminStatus');
@@ -1094,6 +1168,7 @@
       document.getElementById('adminLock').style.display = 'none';
       document.getElementById('adminPanel').style.display = '';
       renderAdmin(r.data);
+      loadAdminUsage();
     }
     async function createAdminCoupon() {
       var st = document.getElementById('couponAdminStatus');

@@ -133,7 +133,8 @@ const VERSION_LOG = [
   { version: 'v50', date: '2026-12-21', note: 'Beta access: standalone login and register pages, one-time per-user coupon redemption with admin coupon creation, bug-report and feature-request intake, and admin-only model details (public version log and error messages no longer expose the rewrite model).' },
   { version: 'v51', date: '2026-12-28', note: 'Cleaner, simpler interface: new public home page, login-protected studio, and an account dashboard for credits, coupons, history, and feedback.' },
   { version: 'v52', date: '2026-12-28', note: 'Dark mode by default across the home page, login, studio, and dashboard, with a one-click light-mode toggle saved per browser.' },
-  { version: 'v53', date: '2026-12-30', note: 'Clearer studio flow and AI assistant: all 10 detector checks shown at once, two-step Scan then Humanize with a one-click Scan & Humanize shortcut, a plain Detector to bypass selector instead of Writing style, and a floating AI assistant (bottom right) for questions, bug reports, and feature requests with confirmation before sending.' }
+  { version: 'v53', date: '2026-12-30', note: 'Clearer studio flow and AI assistant: all 10 detector checks shown at once, two-step Scan then Humanize with a one-click Scan & Humanize shortcut, a plain Detector to bypass selector instead of Writing style, and a floating AI assistant (bottom right) for questions, bug reports, and feature requests with confirmation before sending.' },
+  { version: 'v54', date: '2026-12-31', note: 'Admin-only usage and logs: every rewrite, sentence rewrite, live scan, and assistant chat writes a log entry with call count, word count, duration, credits, and result; admins see totals, per-user usage, and the recent log. Double-click protection stops two paid rewrites from running at once.' }
 ];
 
 // Beta coupon codes. Redemption is tracked per user and per code (maxUses).
@@ -274,6 +275,97 @@ async function createCoupon(store, input) {
   return { status: 200, body: { ok: true, coupon: Object.assign({ uses: 0, source: 'custom' }, coupon) } };
 }
 
+// ----- Admin usage + logs (KV/store-backed, admin endpoints only) -----
+const LOG_MAX = 500;
+function blankTotals() {
+  return { runs: 0, okRuns: 0, failedRuns: 0, llmCalls: 0, inputWords: 0, outputWords: 0, credits: 0, failedChunks: 0, chatMessages: 0, liveScans: 0, sentenceRewrites: 0, lastAt: null };
+}
+function blankUserUsage(userId, email) {
+  return { userId, email: email || null, runs: 0, failedRuns: 0, llmCalls: 0, inputWords: 0, outputWords: 0, credits: 0, chatMessages: 0, liveScans: 0, sentenceRewrites: 0, lastAt: null };
+}
+// Append one usage log record and update totals + per-user usage. Never
+// throws into the caller: a logging failure must not break a paid run.
+async function recordUsage(store, entry) {
+  try {
+    const id = 'l_' + randomToken(6);
+    const at = new Date().toISOString();
+    const rec = Object.assign({ id, at }, entry || {});
+    const idx = (await store.get('log-idx', [])) || [];
+    idx.push(id);
+    if (idx.length > LOG_MAX) idx.splice(0, idx.length - LOG_MAX);
+    await store.put('log:' + id, rec);
+    await store.put('log-idx', idx);
+
+    const totals = Object.assign(blankTotals(), (await store.get('usage:totals', null)) || {});
+    const calls = Number(rec.llmCalls) || 0;
+    const inW = Number(rec.inputWords) || 0;
+    const outW = Number(rec.outputWords) || 0;
+    const credit = (Number(rec.creditsCharged) || 0) - (Number(rec.creditsRefunded) || 0);
+    totals.llmCalls += calls;
+    if (rec.type === 'auto-loop') {
+      totals.runs++;
+      if (rec.ok) totals.okRuns++; else totals.failedRuns++;
+      totals.inputWords += inW;
+      totals.outputWords += outW;
+      totals.credits += credit;
+      totals.failedChunks += Number(rec.failedChunks) || 0;
+    } else if (rec.type === 'chat') {
+      totals.chatMessages++;
+      if (!rec.ok) totals.failedRuns++;
+    } else if (rec.type === 'live-scan') {
+      totals.liveScans++;
+    } else if (rec.type === 'rehumanize') {
+      totals.sentenceRewrites++;
+    }
+    totals.lastAt = at;
+    await store.put('usage:totals', totals);
+
+    if (rec.userId) {
+      const users = (await store.get('usage:users', null)) || {};
+      const u = Object.assign(blankUserUsage(rec.userId, rec.email), users[rec.userId] || {});
+      if (rec.email) u.email = rec.email;
+      u.llmCalls += calls;
+      if (rec.type === 'auto-loop') {
+        u.runs++;
+        if (!rec.ok) u.failedRuns++;
+        u.inputWords += inW;
+        u.outputWords += outW;
+        u.credits += credit;
+      } else if (rec.type === 'chat') {
+        u.chatMessages++;
+      } else if (rec.type === 'live-scan') {
+        u.liveScans++;
+      } else if (rec.type === 'rehumanize') {
+        u.sentenceRewrites++;
+      }
+      u.lastAt = at;
+      users[rec.userId] = u;
+      await store.put('usage:users', users);
+    }
+    return rec;
+  } catch (e) {
+    return null;
+  }
+}
+async function listUsageLogs(store, limit, typeFilter) {
+  const max = Math.min(Math.max(parseInt(limit, 10) || 100, 1), 200);
+  const idx = (await store.get('log-idx', [])) || [];
+  const out = [];
+  for (const id of idx.slice(-max).reverse()) {
+    const r = await store.get('log:' + id, null);
+    if (!r) continue;
+    if (typeFilter && r.type !== typeFilter) continue;
+    out.push(r);
+  }
+  return out;
+}
+async function usageSummary(store) {
+  const totals = Object.assign(blankTotals(), (await store.get('usage:totals', null)) || {});
+  const usersMap = (await store.get('usage:users', null)) || {};
+  const users = Object.keys(usersMap).map(k => usersMap[k]).sort((a, b) => (b.runs || 0) - (a.runs || 0));
+  return { totals, users };
+}
+
 // ----- Admin helpers -----
 function adminConfig(env) {
   const e = env || process.env || {};
@@ -341,5 +433,8 @@ module.exports = {
   createCoupon,
   adminConfig,
   safeEqualStr,
-  getModelInfo
+  getModelInfo,
+  recordUsage,
+  listUsageLogs,
+  usageSummary
 };
