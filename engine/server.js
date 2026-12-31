@@ -11,7 +11,9 @@ const {
   scanTurnitinLive,
   rehumanizeSentence,
   callLLM,
-  isLLMConfigured
+  isLLMConfigured,
+  createLLMUsageSink,
+  runWithLLMUsage
 } = require('./humanizer.js');
 const { createChatAgent } = require('./agent.js');
 const {
@@ -402,9 +404,10 @@ const server = http.createServer(async (req, res) => {
       const user = await currentUser(store, cookieOf(req), authOf(req));
       if (!user) return json(res, 401, { ok: false, error: 'Please log in to use the assistant.' });
       const body = JSON.parse((await readBody(req)) || '{}');
-      const out = await chatAgent.message(user, body);
+      const chatUsageSink = createLLMUsageSink();
+      const out = await runWithLLMUsage(chatUsageSink, () => chatAgent.message(user, body));
       try {
-        await recordUsage(store, { type: 'chat', ok: out.status === 200, userId: user.id, email: user.email, llmCalls: out.status === 200 || out.status === 502 ? 1 : 0, error: out.status === 200 ? null : ((out.body && out.body.error) || null) });
+        await recordUsage(store, { type: 'chat', ok: out.status === 200, userId: user.id, email: user.email, llmCalls: chatUsageSink.calls || (out.status === 200 || out.status === 502 ? 1 : 0), promptTokens: chatUsageSink.promptTokens, completionTokens: chatUsageSink.completionTokens, cachedTokens: chatUsageSink.cachedTokens, costUsd: chatUsageSink.costUsd, unpricedCalls: chatUsageSink.unpricedCalls, error: out.status === 200 ? null : ((out.body && out.body.error) || null) });
       } catch (e) {}
       return json(res, out.status, out.body);
     } catch (err) {
@@ -458,6 +461,7 @@ const server = http.createServer(async (req, res) => {
     const runStartedAt = Date.now();
     let runMode = 'balance';
     let runInputText = '';
+    const usageSink = createLLMUsageSink();
     try {
       const { text, mode, jobId } = JSON.parse((await readBody(req)) || '{}');
       runMode = mode || 'balance';
@@ -483,11 +487,11 @@ const server = http.createServer(async (req, res) => {
         if (oldest !== id) progressJobs.delete(oldest);
       }
 
-      const result = await autoLoopHumanize(text || '', mode || 'balance', (p) => {
+      const result = await runWithLLMUsage(usageSink, () => autoLoopHumanize(text || '', mode || 'balance', (p) => {
         job.phase = p.phase;
         job.done = p.done;
         job.total = p.total;
-      }, { timeBudgetMs: 240000 });
+      }, { timeBudgetMs: 240000 }));
       job.doneFlag = true;
       const creditsAfter = await ensureCredits(store, user.id);
       // Admin usage log: one record per paid run with its real call count.
@@ -497,7 +501,9 @@ const server = http.createServer(async (req, res) => {
         await recordUsage(store, {
           type: 'auto-loop', ok: true, userId: user.id, email: user.email, mode: runMode,
           inputWords: wc(runInputText), outputWords: wc(result.rewritten),
-          durationMs: Date.now() - runStartedAt, llmCalls: Number(lc.totalCalls) || 0,
+          durationMs: Date.now() - runStartedAt, llmCalls: usageSink.calls || Number(lc.totalCalls) || 0,
+          promptTokens: usageSink.promptTokens, completionTokens: usageSink.completionTokens,
+          cachedTokens: usageSink.cachedTokens, costUsd: usageSink.costUsd, unpricedCalls: usageSink.unpricedCalls,
           failedChunks: Number(lc.failedChunks) || 0, loops: lc,
           creditsCharged: RUN_COST, creditBalance: creditsAfter.balance
         });
@@ -521,7 +527,9 @@ const server = http.createServer(async (req, res) => {
           await recordUsage(store, {
             type: 'auto-loop', ok: false, userId: user.id, email: user.email, mode: runMode,
             inputWords: String(runInputText || '').trim().split(/\s+/).filter(Boolean).length,
-            durationMs: Date.now() - runStartedAt, llmCalls: 0,
+            durationMs: Date.now() - runStartedAt, llmCalls: usageSink.calls,
+            promptTokens: usageSink.promptTokens, completionTokens: usageSink.completionTokens,
+            cachedTokens: usageSink.cachedTokens, costUsd: usageSink.costUsd, unpricedCalls: usageSink.unpricedCalls,
             creditsCharged: charged ? RUN_COST : 0, creditsRefunded: charged ? RUN_COST : 0,
             error: safeMessage
           });
@@ -567,9 +575,10 @@ const server = http.createServer(async (req, res) => {
       const user = await currentUser(store, cookieOf(req), authOf(req));
       if (!user) return json(res, 401, { error: 'Please log in to rewrite sentences.' });
       const { sentence, contextBefore, contextAfter, mode } = JSON.parse((await readBody(req)) || '{}');
-      const rewritten = await rehumanizeSentence(sentence, contextBefore, contextAfter, mode || 'balance');
+      const sentenceUsageSink = createLLMUsageSink();
+      const rewritten = await runWithLLMUsage(sentenceUsageSink, () => rehumanizeSentence(sentence, contextBefore, contextAfter, mode || 'balance'));
       try {
-        await recordUsage(store, { type: 'rehumanize', ok: true, userId: user.id, email: user.email, llmCalls: 1, inputWords: String(sentence || '').trim().split(/\s+/).filter(Boolean).length });
+        await recordUsage(store, { type: 'rehumanize', ok: true, userId: user.id, email: user.email, llmCalls: sentenceUsageSink.calls || 1, inputWords: String(sentence || '').trim().split(/\s+/).filter(Boolean).length, promptTokens: sentenceUsageSink.promptTokens, completionTokens: sentenceUsageSink.completionTokens, cachedTokens: sentenceUsageSink.cachedTokens, costUsd: sentenceUsageSink.costUsd, unpricedCalls: sentenceUsageSink.unpricedCalls });
       } catch (e) {}
       return json(res, 200, { rewritten });
     } catch (err) {

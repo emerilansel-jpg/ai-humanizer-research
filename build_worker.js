@@ -761,6 +761,50 @@ function chatCompletionsUrl(base) {
 // End of the current run's budget (ms). Set by autoLoopHumanize; 0 = none.
 let __runDeadlineAt = 0;
 
+// --- LLM token usage + USD cost estimate (admin usage panel) ---
+// Xiaomi MiMo overseas pay-as-you-go list prices, USD per 1M tokens
+// (checked 2026-12-31): input cache miss, cached input hit, output.
+const LLM_PRICE_TABLE = {
+  'mimo-v2.6-flash': { input: 0.14, cached: 0.0028, output: 0.28 },
+  'mimo-v2.6-pro': { input: 0.435, cached: 0.0036, output: 0.87 }
+};
+function llmPriceFor(model) {
+  const m = String(model || '').trim().toLowerCase();
+  if (!m) return null;
+  const keys = Object.keys(LLM_PRICE_TABLE);
+  for (const k of keys) if (m === k || m.endsWith('/' + k)) return LLM_PRICE_TABLE[k];
+  for (const k of keys) if (m.indexOf(k) !== -1) return LLM_PRICE_TABLE[k];
+  return null;
+}
+function createLLMUsageSink() {
+  return { calls: 0, promptTokens: 0, completionTokens: 0, cachedTokens: 0, costUsd: 0, unpricedCalls: 0 };
+}
+function addLLMCallUsage(sink, model, promptTokens, completionTokens, cachedTokens) {
+  if (!sink) return;
+  const p = Math.max(0, Math.round(Number(promptTokens) || 0));
+  const c = Math.max(0, Math.round(Number(completionTokens) || 0));
+  const h = Math.min(p, Math.max(0, Math.round(Number(cachedTokens) || 0)));
+  const price = llmPriceFor(model);
+  sink.calls++;
+  sink.promptTokens += p;
+  sink.completionTokens += c;
+  sink.cachedTokens += h;
+  if (price) {
+    const cost = ((p - h) * price.input + h * price.cached + c * price.output) / 1e6;
+    sink.costUsd = Math.round((sink.costUsd + cost) * 1e8) / 1e8;
+  } else {
+    sink.unpricedCalls++;
+  }
+}
+function captureLLMUsage(sink, model, parsed, content, estTokens) {
+  if (!sink) return;
+  const su = (parsed && parsed.usage) || {};
+  const pTok = Number(su.prompt_tokens || su.input_tokens) || Math.max(0, Math.round(Number(estTokens) || 0));
+  const cTok = Number(su.completion_tokens || su.output_tokens) || Math.ceil(String(content || '').length / 4);
+  const hTok = Number((su.prompt_tokens_details && su.prompt_tokens_details.cached_tokens) || su.prompt_cache_hit_tokens || su.cached_tokens) || 0;
+  addLLMCallUsage(sink, model, pTok, cTok, hTok);
+}
+
 async function callLLM(systemPrompt, userPrompt, temperature = 0.82, freqPenalty = 0.22, env = {}, opts = {}) {
   const estTokens = (systemPrompt + ' ' + userPrompt).length / 4 * 1.15 + 50;
   // Timer for the per-call log line. Declared at function scope so both the
@@ -854,8 +898,7 @@ async function callLLM(systemPrompt, userPrompt, temperature = 0.82, freqPenalty
           content = content.slice(1, -1).trim();
         }
         if (content) {
-          // One line per call. The run report shows what failed, and this line
-          // shows how long a healthy call took (read with wrangler tail).
+          captureLLMUsage(env && env.__usage, model, parsed, content, estTokens);
           console.log('[callLLM] ' + model + ' ok in ' + (Date.now() - callStartedAt) + ' ms, '
             + content.split(/\\s+/).filter(Boolean).length + ' words out, '
             + Math.ceil(estTokens) + ' prompt tokens');
@@ -2027,6 +2070,7 @@ const VERSION_LOG = [
   { version: 'v51', date: '2026-12-28', note: 'Cleaner, simpler interface: new public home page, login-protected studio, and an account dashboard for credits, coupons, history, and feedback.' },
   { version: 'v52', date: '2026-12-28', note: 'Dark mode by default across the home page, login, studio, and dashboard, with a one-click light-mode toggle saved per browser.' },
   { version: 'v53', date: '2026-12-30', note: 'Clearer studio flow and AI assistant: all 10 detector checks shown at once, two-step Scan then Humanize with a one-click Scan & Humanize shortcut, a plain Detector to bypass selector instead of Writing style, and a floating AI assistant (bottom right) for questions, bug reports, and feature requests with confirmation before sending.' },
+  { version: 'v55', date: '2026-12-31', note: 'Usage panel now shows real token usage and estimated model cost in USD for every rewrite, sentence rewrite and assistant chat, summed in totals and per user.' },
   { version: 'v54', date: '2026-12-31', note: 'Admin-only usage and logs: every rewrite, sentence rewrite, live scan, and assistant chat writes a log entry with call count, word count, duration, credits, and result; admins see totals, per-user usage, and the recent log. Double-click protection stops two paid rewrites from running at once.' }
 ];
 // Beta coupon codes. Redemption is tracked per user and per code (maxUses).
@@ -2277,10 +2321,10 @@ function wordCountText(s) {
   return String(s || '').trim().split(/\\s+/).filter(Boolean).length;
 }
 function blankTotals() {
-  return { runs: 0, okRuns: 0, failedRuns: 0, llmCalls: 0, inputWords: 0, outputWords: 0, credits: 0, failedChunks: 0, chatMessages: 0, liveScans: 0, sentenceRewrites: 0, lastAt: null };
+  return { runs: 0, okRuns: 0, failedRuns: 0, llmCalls: 0, inputWords: 0, outputWords: 0, credits: 0, failedChunks: 0, chatMessages: 0, liveScans: 0, sentenceRewrites: 0, promptTokens: 0, completionTokens: 0, cachedTokens: 0, costUsd: 0, unpricedCalls: 0, lastAt: null };
 }
 function blankUserUsage(userId, email) {
-  return { userId, email: email || null, runs: 0, failedRuns: 0, llmCalls: 0, inputWords: 0, outputWords: 0, credits: 0, chatMessages: 0, liveScans: 0, sentenceRewrites: 0, lastAt: null };
+  return { userId, email: email || null, runs: 0, failedRuns: 0, llmCalls: 0, inputWords: 0, outputWords: 0, credits: 0, chatMessages: 0, liveScans: 0, sentenceRewrites: 0, promptTokens: 0, completionTokens: 0, cachedTokens: 0, costUsd: 0, unpricedCalls: 0, lastAt: null };
 }
 // Append one usage log record and update totals + per-user usage. Never
 // throws into the caller: a logging failure must not break a paid run.
@@ -2301,7 +2345,17 @@ async function recordUsage(env, entry) {
     const inW = Number(rec.inputWords) || 0;
     const outW = Number(rec.outputWords) || 0;
     const credit = (Number(rec.creditsCharged) || 0) - (Number(rec.creditsRefunded) || 0);
+    const pTok = Number(rec.promptTokens) || 0;
+    const cTok = Number(rec.completionTokens) || 0;
+    const hTok = Number(rec.cachedTokens) || 0;
+    const cost = Math.round((Number(rec.costUsd) || 0) * 1e8) / 1e8;
+    const unpriced = Number(rec.unpricedCalls) || 0;
     totals.llmCalls += calls;
+    totals.promptTokens += pTok;
+    totals.completionTokens += cTok;
+    totals.cachedTokens += hTok;
+    totals.costUsd = Math.round((Number(totals.costUsd || 0) + cost) * 1e8) / 1e8;
+    totals.unpricedCalls = (Number(totals.unpricedCalls) || 0) + unpriced;
     if (rec.type === 'auto-loop') {
       totals.runs++;
       if (rec.ok) totals.okRuns++; else totals.failedRuns++;
@@ -2325,6 +2379,11 @@ async function recordUsage(env, entry) {
       const u = Object.assign(blankUserUsage(rec.userId, rec.email), users[rec.userId] || {});
       if (rec.email) u.email = rec.email;
       u.llmCalls += calls;
+      u.promptTokens += pTok;
+      u.completionTokens += cTok;
+      u.cachedTokens += hTok;
+      u.costUsd = Math.round((Number(u.costUsd || 0) + cost) * 1e8) / 1e8;
+      u.unpricedCalls = (Number(u.unpricedCalls) || 0) + unpriced;
       if (rec.type === 'auto-loop') {
         u.runs++;
         if (!rec.ok) u.failedRuns++;
@@ -2573,9 +2632,10 @@ export default {
         const user = await currentUser(env, request);
         if (!user) return jsonRes({ ok: false, error: 'Please log in to use the assistant.' }, 401, corsHeaders);
         const body = await request.json();
-        const out = await createWorkerChatAgent(env).message(user, body);
+        const chatUsageSink = createLLMUsageSink();
+        const out = await createWorkerChatAgent(Object.assign({}, env, { __usage: chatUsageSink })).message(user, body);
         try {
-          await recordUsage(env, { type: 'chat', ok: out.status === 200, userId: user.id, email: user.email, llmCalls: out.status === 200 || out.status === 502 ? 1 : 0, error: out.status === 200 ? null : ((out.body && out.body.error) || null) });
+          await recordUsage(env, { type: 'chat', ok: out.status === 200, userId: user.id, email: user.email, llmCalls: chatUsageSink.calls || (out.status === 200 || out.status === 502 ? 1 : 0), promptTokens: chatUsageSink.promptTokens, completionTokens: chatUsageSink.completionTokens, cachedTokens: chatUsageSink.cachedTokens, costUsd: chatUsageSink.costUsd, unpricedCalls: chatUsageSink.unpricedCalls, error: out.status === 200 ? null : ((out.body && out.body.error) || null) });
         } catch (e) {}
         return jsonRes(out.body, out.status, corsHeaders);
       } catch (err) {
@@ -2783,6 +2843,7 @@ export default {
       const runStartedAt = Date.now();
       let runMode = 'balance';
       let runInputText = '';
+      const usageSink = createLLMUsageSink();
       try {
         const body = await request.json();
         const text = body.text;
@@ -2807,7 +2868,8 @@ export default {
         credits.history.push({ at: new Date().toISOString(), delta: -RUN_COST, reason: 'auto-loop' });
         await env.DATA.put('credit:' + user.id, JSON.stringify(credits));
         charged = true;
-        const result = await autoLoopHumanize(text || '', mode || 'balance', env, (p) => {
+        const runEnv = Object.assign({}, env, { __usage: usageSink });
+        const result = await autoLoopHumanize(text || '', mode || 'balance', runEnv, (p) => {
           job.phase = p.phase;
           job.done = p.done;
           job.total = p.total;
@@ -2820,7 +2882,9 @@ export default {
           await recordUsage(env, {
             type: 'auto-loop', ok: true, userId: user.id, email: user.email, mode: runMode,
             inputWords: wordCountText(runInputText), outputWords: wordCountText(result.rewritten),
-            durationMs: Date.now() - runStartedAt, llmCalls: Number(lc.totalCalls) || 0,
+            durationMs: Date.now() - runStartedAt, llmCalls: usageSink.calls || Number(lc.totalCalls) || 0,
+            promptTokens: usageSink.promptTokens, completionTokens: usageSink.completionTokens,
+            cachedTokens: usageSink.cachedTokens, costUsd: usageSink.costUsd, unpricedCalls: usageSink.unpricedCalls,
             failedChunks: Number(lc.failedChunks) || 0, loops: lc,
             creditsCharged: RUN_COST, creditBalance: creditsAfter.balance
           });
@@ -2844,7 +2908,9 @@ export default {
           if (user) {
             await recordUsage(env, {
               type: 'auto-loop', ok: false, userId: user.id, email: user.email, mode: runMode,
-              inputWords: wordCountText(runInputText), durationMs: Date.now() - runStartedAt, llmCalls: 0,
+              inputWords: wordCountText(runInputText), durationMs: Date.now() - runStartedAt, llmCalls: usageSink.calls,
+              promptTokens: usageSink.promptTokens, completionTokens: usageSink.completionTokens,
+              cachedTokens: usageSink.cachedTokens, costUsd: usageSink.costUsd, unpricedCalls: usageSink.unpricedCalls,
               creditsCharged: charged ? RUN_COST : 0, creditsRefunded: charged ? RUN_COST : 0,
               error: safeMessage
             });
@@ -2907,9 +2973,11 @@ export default {
         const user = await currentUser(env, request);
         if (!user) return jsonRes({ error: 'Please log in to rewrite sentences.' }, 401, corsHeaders);
         const { sentence, contextBefore, contextAfter, mode } = await request.json();
-        const rewritten = await rehumanizeSentence(sentence, contextBefore, contextAfter, mode || 'balance', env);
+        const sentenceUsageSink = createLLMUsageSink();
+        const sentenceEnv = Object.assign({}, env, { __usage: sentenceUsageSink });
+        const rewritten = await rehumanizeSentence(sentence, contextBefore, contextAfter, mode || 'balance', sentenceEnv);
         try {
-          await recordUsage(env, { type: 'rehumanize', ok: true, userId: user.id, email: user.email, llmCalls: 1, inputWords: wordCountText(sentence) });
+          await recordUsage(env, { type: 'rehumanize', ok: true, userId: user.id, email: user.email, llmCalls: sentenceUsageSink.calls || 1, inputWords: wordCountText(sentence), promptTokens: sentenceUsageSink.promptTokens, completionTokens: sentenceUsageSink.completionTokens, cachedTokens: sentenceUsageSink.cachedTokens, costUsd: sentenceUsageSink.costUsd, unpricedCalls: sentenceUsageSink.unpricedCalls });
         } catch (e) {}
         return new Response(JSON.stringify({ rewritten }), {
           headers: { 'Content-Type': 'application/json', ...corsHeaders }

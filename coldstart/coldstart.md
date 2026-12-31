@@ -1,5 +1,23 @@
 # Coldstart - AI Humanizer Engine & Research
 
+## 2026-12-31 — v55: USD cost estimate from real token usage (admin usage panel)
+
+- **Status:** DONE, gates PASS (28/28), deployed Version `8f4ab3ab-8bbf-4bb4-a724-3cf4336bb742`, live smoke PASS, commit pushed to `main`.
+- **User ask:** can the admin log/usage feature also show cost in USD from MiMo Flash usage? Think it through, implement, deploy, push, update coldstart.
+- **Pricing (checked 2026-12-31, Xiaomi MiMo overseas pay-as-you-go, USD per 1M tokens):** `mimo-v2.6-flash` input $0.14 (cache miss), cached input $0.0028, output $0.28; `mimo-v2.6-pro` $0.435 / $0.0036 / $0.87. Source: platform.xiaomimimo.com/docs/en-US/price/pay-as-you-go.
+- **How it works:**
+  - `callLLM` reads `usage.prompt_tokens`, `completion_tokens` and cached-token fields from the model reply; if the provider omits usage, it estimates prompt tokens (text estimate) and output tokens (chars / 4).
+  - New helpers in `engine/humanizer.js` + mirrored in `build_worker.js`: `llmPriceFor`, `createLLMUsageSink`, `addLLMCallUsage`, `captureLLMUsage`, `runWithLLMUsage`, `currentLLMUsageSink`. Node binds the sink with AsyncLocalStorage; the Worker passes a per-request env copy holding `__usage`.
+  - Cost = `((prompt - cached) * input + cached * cache-hit + output * output) / 1M`. A model with no price entry adds 0 cost and increments `unpricedCalls`.
+  - Routes (`auto-loop`, `chat`, `rehumanize`) record `promptTokens`, `completionTokens`, `cachedTokens`, `costUsd`, `unpricedCalls`. A failed run still logs the tokens spent before the failure. `llmCalls` now prefers the real call count from the sink.
+  - `recordUsage` / `usageSummary` totals and per-user usage gain `promptTokens`, `completionTokens`, `cachedTokens`, `costUsd`, `unpricedCalls` (rounded to 8 decimals).
+  - Admin Usage panel shows total estimated model cost (USD), tokens in (cached) / out, unpriced calls, per-user cost, and cost + token count in each log row.
+- **Files:** engine/humanizer.js, build_worker.js, worker.js (rebuilt 369,382 bytes), engine/server.js, engine/store.js (v55), engine/index.html, engine/test.unit.js (Test 28).
+- **Tests:** Test 28 covers the price table, cost math (1M input + 1M output = $0.42; cached input = $0.0028), unpriced model flag, usage capture in all artifacts, totals/per-user/log cost sums, the UI cost row, and the scrubbed v55 public note. 28/28 PASS; parity ALL OK.
+- **Local smoke:** `/api/admin/usage` -> 401 with no key and with a wrong key, 200 with the key (totals include the new token/cost fields); admin logs 200; version-log v55 clean.
+- **Deploy + live smoke:** Version `8f4ab3ab-8bbf-4bb4-a724-3cf4336bb742`; guest admin usage/logs 401, health 200, version-log has v55 and no model/provider names.
+- **Not verified:** no live paid rewrite or chat run was done (provider key still reports `402 insufficient balance`), so production `costUsd` stays $0 until a real run happens. Cost is an estimate from list prices; it does not include cache writes (free now) or the unpriced fallback provider.
+
 ## 2026-12-31 — v54: admin usage + logs, loop-waste audit fixes
 
 - **Status:** DONE, gates PASS, deployed Version `4249bfc4-8b0d-41b4-a0d0-e55a9eb2acba`, local + live smoke PASS, commit pushed to `main`.

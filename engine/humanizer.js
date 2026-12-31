@@ -1075,6 +1075,62 @@ function isLLMConfigured() {
 // End of the current run's budget (ms). Set by autoLoopHumanize; 0 = none.
 let __runDeadlineAt = 0;
 
+// --- LLM token usage + USD cost estimate (admin usage panel) ---
+// Xiaomi MiMo overseas pay-as-you-go list prices, USD per 1M tokens
+// (checked 2026-12-31): input cache miss, cached input hit, output.
+const LLM_PRICE_TABLE = {
+  'mimo-v2.6-flash': { input: 0.14, cached: 0.0028, output: 0.28 },
+  'mimo-v2.6-pro': { input: 0.435, cached: 0.0036, output: 0.87 }
+};
+function llmPriceFor(model) {
+  const m = String(model || '').trim().toLowerCase();
+  if (!m) return null;
+  const keys = Object.keys(LLM_PRICE_TABLE);
+  for (const k of keys) if (m === k || m.endsWith('/' + k)) return LLM_PRICE_TABLE[k];
+  for (const k of keys) if (m.indexOf(k) !== -1) return LLM_PRICE_TABLE[k];
+  return null;
+}
+function createLLMUsageSink() {
+  return { calls: 0, promptTokens: 0, completionTokens: 0, cachedTokens: 0, costUsd: 0, unpricedCalls: 0 };
+}
+function addLLMCallUsage(sink, model, promptTokens, completionTokens, cachedTokens) {
+  if (!sink) return;
+  const p = Math.max(0, Math.round(Number(promptTokens) || 0));
+  const c = Math.max(0, Math.round(Number(completionTokens) || 0));
+  const h = Math.min(p, Math.max(0, Math.round(Number(cachedTokens) || 0)));
+  const price = llmPriceFor(model);
+  sink.calls++;
+  sink.promptTokens += p;
+  sink.completionTokens += c;
+  sink.cachedTokens += h;
+  if (price) {
+    const cost = ((p - h) * price.input + h * price.cached + c * price.output) / 1e6;
+    sink.costUsd = Math.round((sink.costUsd + cost) * 1e8) / 1e8;
+  } else {
+    sink.unpricedCalls++;
+  }
+}
+function captureLLMUsage(sink, model, parsed, content, estTokens) {
+  if (!sink) return;
+  const su = (parsed && parsed.usage) || {};
+  const pTok = Number(su.prompt_tokens || su.input_tokens) || Math.max(0, Math.round(Number(estTokens) || 0));
+  const cTok = Number(su.completion_tokens || su.output_tokens) || Math.ceil(String(content || '').length / 4);
+  const hTok = Number((su.prompt_tokens_details && su.prompt_tokens_details.cached_tokens) || su.prompt_cache_hit_tokens || su.cached_tokens) || 0;
+  addLLMCallUsage(sink, model, pTok, cTok, hTok);
+}
+let __usageAls = null;
+try {
+  const __usageHooks = require('async_hooks');
+  if (__usageHooks && __usageHooks.AsyncLocalStorage) __usageAls = new __usageHooks.AsyncLocalStorage();
+} catch (e) {}
+function runWithLLMUsage(sink, fn) {
+  if (__usageAls && sink) return __usageAls.run(sink, fn);
+  return fn();
+}
+function currentLLMUsageSink() {
+  return __usageAls ? (__usageAls.getStore() || null) : null;
+}
+
 async function callLLM(systemPrompt, userPrompt, temperature = 0.82, freqPenalty = 0.22, env = {}, opts = {}) {
   // Rewriting uses mimo-v2.6-flash first and alone. PesatRouter answers only
   // when Mimo returns nothing or errors, so a run never dies.
@@ -1181,6 +1237,7 @@ async function callLLM(systemPrompt, userPrompt, temperature = 0.82, freqPenalty
                   console.log('[callLLM] ' + model + ' ok in ' + (Date.now() - callStartedAt) + ' ms, '
                     + content.split(/\s+/).filter(Boolean).length + ' words out, '
                     + textTokens(systemPrompt, userPrompt) + ' prompt tokens');
+                  captureLLMUsage((env && env.__usage) || currentLLMUsageSink(), model, parsed, content, textTokens(systemPrompt, userPrompt));
                   if (content) resolve(content);
                   else reject(new Error('Empty reply from the rewrite engine'));
                 } catch (e) {
@@ -1780,6 +1837,7 @@ function validateFormat(original, rewritten) {
 async function autoLoopHumanize(rawInput, mode = 'universal', onProgress, options = {}) {
   const purpose = options.purpose || 'general';
   const readability = options.readability || 'standard';
+  const env = (options && options.env) || {};
   // 1. Superhumanizer Pre-sanitization (Unicode, smart quotes, dashes, whitespace)
   const text = sanitizeInputSuperhumanizer(rawInput);
 
@@ -2246,6 +2304,11 @@ module.exports = {
   countSyllables,
   buildHumanizerPrompt: (text) => text,
   callLLM,
+  llmPriceFor,
+  createLLMUsageSink,
+  addLLMCallUsage,
+  runWithLLMUsage,
+  currentLLMUsageSink,
   isLLMConfigured,
   getPurposeReadabilityInstruction,
   runPass1Rewrite,

@@ -1108,6 +1108,7 @@
     }
     function renderUsage(data, logsData) {
       var t = data.totals || {};
+      var fmtUsd = function(v) { return '$' + (Number(v) || 0).toFixed(6); };
       var avgCalls = t.runs ? (Number(t.llmCalls || 0) / t.runs).toFixed(1) : '0';
       var summary = '<div class="admin-row"><b>' + escHtml(t.runs || 0) + '</b> rewrite runs (' +
         escHtml(t.okRuns || 0) + ' ok, ' + escHtml(t.failedRuns || 0) + ' failed) · ' +
@@ -1117,11 +1118,16 @@
         escHtml(t.failedChunks || 0) + ' chunks left unrewritten</div>' +
         '<div class="admin-row">' + escHtml(t.chatMessages || 0) + ' assistant messages · ' +
         escHtml(t.liveScans || 0) + ' live scans · ' + escHtml(t.sentenceRewrites || 0) + ' sentence rewrites' +
-        (t.lastAt ? ' · last ' + escHtml(t.lastAt) : '') + '</div>';
+        (t.lastAt ? ' · last ' + escHtml(t.lastAt) : '') + '</div>' +
+        '<div class="admin-row"><b>' + escHtml(fmtUsd(t.costUsd)) + '</b> estimated model cost (USD) · ' +
+        escHtml(t.promptTokens || 0) + ' tokens in (' + escHtml(t.cachedTokens || 0) + ' cached) · ' +
+        escHtml(t.completionTokens || 0) + ' tokens out' +
+        (t.unpricedCalls ? ' · ' + escHtml(t.unpricedCalls) + ' calls on an unpriced model' : '') + '</div>';
       var users = (data.users || []).slice(0, 20).map(function(u) {
         return '<div class="admin-row"><b>' + escHtml(u.email || u.userId) + '</b> — ' +
           escHtml(u.runs || 0) + ' runs, ' + escHtml(u.llmCalls || 0) + ' calls, ' +
-          escHtml(u.credits || 0) + ' credits, ' + escHtml(u.inputWords || 0) + ' words' +
+          escHtml(u.credits || 0) + ' credits, ' + escHtml(u.inputWords || 0) + ' words, ' +
+          escHtml(fmtUsd(u.costUsd)) + ' cost' +
           '<div class="meta">last ' + escHtml(u.lastAt || '') + '</div></div>';
       }).join('');
       document.getElementById('adminUsage').innerHTML = summary + (users ? '<h4 style="margin-top:10px;">Per-user usage</h4>' + users : '');
@@ -1132,6 +1138,8 @@
           (l.inputWords ? ' · ' + l.inputWords + ' words' : '') +
           (typeof l.durationMs === 'number' ? ' · ' + l.durationMs + ' ms' : '') +
           (l.creditsCharged ? ' · ' + l.creditsCharged + ' credits' : '') +
+          (typeof l.costUsd === 'number' ? ' · ' + fmtUsd(l.costUsd) : '') +
+          (l.promptTokens ? ' · ' + (Number(l.promptTokens) + Number(l.completionTokens || 0)) + ' tok' : '') +
           (l.mode ? ' · ' + l.mode : '');
         return '<div class="admin-row"><span class="tag tag-coupon">' + escHtml(l.type || 'event') + '</span> ' +
           escHtml(l.email || 'guest') +

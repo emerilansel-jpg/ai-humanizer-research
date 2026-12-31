@@ -979,6 +979,66 @@ People are trading clicks for plain questions, so getting seen now depends on ho
     assert(!/mimo|pesatrouter|xiaomimimo/i.test(JSON.parse(JSON.stringify(store.publicVersionLog(store.VERSION_LOG))).filter(v => v.version === 'v54')[0].note), 'v54 public note has no model names');
   });
 
+  await test('Test 28: LLM token usage + USD cost estimate (v55)', async () => {
+    const root = path.join(__dirname, '..');
+    const store = require('./store.js');
+    const humanizer = require('./humanizer.js');
+
+    // 1. Price + cost math for the MiMo Flash overseas list price (USD / 1M tokens).
+    assert.deepStrictEqual(humanizer.llmPriceFor('mimo-v2.6-flash'), { input: 0.14, cached: 0.0028, output: 0.28 }, 'flash price table matches the Xiaomi USD list price');
+    assert.strictEqual(humanizer.llmPriceFor('xiaomi/mimo-v2.6-flash').input, 0.14, 'provider-prefixed model id resolves');
+    const s1 = humanizer.createLLMUsageSink();
+    humanizer.addLLMCallUsage(s1, 'mimo-v2.6-flash', 1e6, 1e6, 0);
+    assert.strictEqual(s1.costUsd, 0.42, '1M input + 1M output flash = $0.42');
+    const s2 = humanizer.createLLMUsageSink();
+    humanizer.addLLMCallUsage(s2, 'mimo-v2.6-flash', 1e6, 0, 1e6);
+    assert.strictEqual(s2.costUsd, 0.0028, 'cached input is billed at the cache-hit price');
+    const s3 = humanizer.createLLMUsageSink();
+    humanizer.addLLMCallUsage(s3, 'pesat-pro', 1000, 500, 0);
+    assert.strictEqual(s3.costUsd, 0, 'unknown model adds no guessed cost');
+    assert.strictEqual(s3.unpricedCalls, 1, 'unknown model is flagged as unpriced');
+    assert.strictEqual(s1.calls, 1, 'call count is tracked');
+
+    // 2. All artifacts capture usage and cost.
+    for (const rel of ['engine/humanizer.js', 'build_worker.js', 'worker.js']) {
+      const src = fs.readFileSync(path.join(root, rel), 'utf8');
+      assert(src.includes('function llmPriceFor') && src.includes('function addLLMCallUsage') && src.includes('function createLLMUsageSink'), `${rel} has the cost helpers`);
+      assert(src.includes('su.prompt_tokens') && src.includes('su.completion_tokens'), `${rel} reads token usage from the model reply`);
+    }
+    for (const rel of ['engine/server.js', 'build_worker.js', 'worker.js']) {
+      const src = fs.readFileSync(path.join(root, rel), 'utf8');
+      assert(src.includes('costUsd: usageSink.costUsd') || src.includes('costUsd: chatUsageSink.costUsd') || src.includes('costUsd: sentenceUsageSink.costUsd'), `${rel} logs cost on usage records`);
+      assert(src.includes('promptTokens'), `${rel} logs token counts`);
+    }
+
+    // 3. recordUsage sums tokens and cost into totals and per-user usage.
+    const mem = new Map();
+    const fakeStore = {
+      async get(k, fb) { return mem.has(k) ? mem.get(k) : fb; },
+      async put(k, v) { mem.set(k, v); },
+      async del(k) { mem.delete(k); }
+    };
+    await store.recordUsage(fakeStore, { type: 'auto-loop', ok: true, userId: 'u1', email: 'u1@example.com', llmCalls: 2, promptTokens: 1000, completionTokens: 500, cachedTokens: 200, costUsd: 0.000252 });
+    await store.recordUsage(fakeStore, { type: 'chat', ok: true, userId: 'u1', email: 'u1@example.com', llmCalls: 1, promptTokens: 100, completionTokens: 50, cachedTokens: 0, costUsd: 0.000028 });
+    const summary = await store.usageSummary(fakeStore);
+    assert.strictEqual(summary.totals.promptTokens, 1100, 'total prompt tokens summed');
+    assert.strictEqual(summary.totals.completionTokens, 550, 'total completion tokens summed');
+    assert.strictEqual(summary.totals.cachedTokens, 200, 'total cached tokens summed');
+    assert.strictEqual(summary.totals.costUsd, 0.00028, 'total cost summed across record types');
+    const u1 = summary.users.find(u => u.userId === 'u1');
+    assert.strictEqual(u1.costUsd, 0.00028, 'per-user cost summed');
+    const logs = await store.listUsageLogs(fakeStore, 10);
+    assert.strictEqual(logs[0].costUsd, 0.000028, 'log keeps the per-event cost');
+
+    // 4. Admin UI shows USD cost; v55 is public and scrubbed.
+    const html = fs.readFileSync(path.join(root, 'engine/index.html'), 'utf8');
+    assert(html.includes('fmtUsd') && html.includes('estimated model cost (USD)'), 'admin usage panel shows USD cost');
+    for (const rel of ['engine/store.js', 'build_worker.js', 'worker.js']) {
+      assert(/version: 'v55'/.test(fs.readFileSync(path.join(root, rel), 'utf8')), `${rel} carries VERSION_LOG v55`);
+    }
+    assert(!/mimo|pesatrouter|xiaomimimo/i.test(store.publicVersionLog(store.VERSION_LOG).filter(v => v.version === 'v55')[0].note), 'v55 public note has no model names');
+  });
+
   console.log('\nALL DETERMINISTIC UNIT TESTS PASSED.');
 })().catch(err => {
   console.error(err);
